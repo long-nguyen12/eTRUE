@@ -72,8 +72,8 @@ def canonical_video_key(url, claim_id):
 def load_records(source):
     records = []
     seen_ids = set()
-    for legacy_split in ("train_val", "test"):
-        annotation_dir = source / legacy_split
+    for split in ("train_val", "test"):
+        annotation_dir = source / split
         if not annotation_dir.is_dir():
             raise FileNotFoundError("Missing annotation directory: " + str(annotation_dir))
 
@@ -85,7 +85,7 @@ def load_records(source):
             records.append(
                 {
                     "claim_id": claim_id,
-                    "legacy_split": legacy_split,
+                    "split": split,
                     "path": path,
                     "data": read_json(path),
                 }
@@ -113,5 +113,5 @@ def sidecar_path(output, claim_id):
 
 
 def frame_paths(source, record):
-    directory = source / (record["legacy_split"] + "_output") / record["claim_id"]
+    directory = source / (record["split"] + "_output") / record["claim_id"]
     return sorted(directory.glob("*.jpeg"), key=lambda path: int(path.stem))

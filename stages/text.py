@@ -21,13 +21,22 @@ def generate_prompt_result(model, tokenizer, device, job, evidence):
     ]
     prompt = tokenizer.apply_chat_template(
         messages,
-        tokenize=False,
+        tokenize=True,
         add_generation_prompt=True,
         enable_thinking=False,
     )
-    inputs = tokenizer(
-        prompt, return_tensors="pt", truncation=True, max_length=8192
-    ).to(device)
+    if job.get("max_input_tokens"):
+        inputs = tokenizer(prompt, return_tensors="pt", truncation=False)
+        if inputs["input_ids"].shape[-1] > job["max_input_tokens"]:
+            return {
+                "status": "error", "analysis": {}, "model": MODELS["text"],
+                "error": "Article prompt exceeds the input token budget; no text was truncated",
+            }
+        inputs = inputs.to(device)
+    else:
+        inputs = tokenizer(
+            prompt, return_tensors="pt", truncation=True, max_length=8192
+        ).to(device)
     with torch.inference_mode():
         output_ids = model.generate(
             **inputs,
@@ -45,8 +54,6 @@ def generate_prompt_result(model, tokenizer, device, job, evidence):
         analysis = parse_json_output(generated)
         if isinstance(analysis, list) and len(analysis) == 1:
             analysis = analysis[0]
-        if not isinstance(analysis, dict):
-            raise ValueError("Text model output must be a JSON object")
         return {
             "status": "ok",
             "analysis": {field: analysis.get(field) for field in job["fields"]},

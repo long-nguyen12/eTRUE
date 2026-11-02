@@ -102,7 +102,38 @@ def _node_types(node):
     return {str(value).casefold() for value in values}
 
 
-def fetch_page_metadata(session, url):
+def _article_text(soup, nodes, base_url):
+    from bs4 import BeautifulSoup
+
+    candidates = [soup.find("article")]
+    candidates.extend(
+        BeautifulSoup(node["articleBody"], "html.parser")
+        for node in nodes
+        if isinstance(node.get("articleBody"), str) and node["articleBody"].strip()
+    )
+    candidates.append(soup.find("main"))
+    for context in candidates:
+        if context is None:
+            continue
+        for element in context.find_all(
+            ["script", "style", "nav", "form", "footer", "header", "aside",
+             "noscript", "svg", "button", "iframe"]
+        ):
+            element.decompose()
+        for link in context.find_all("a", href=True):
+            target = _absolute_url(link.get("href"), base_url)
+            if target:
+                label = link.get_text(" ", strip=True)
+                link.replace_with(
+                    label + " (" + target + ")" if label and label != target else target
+                )
+        text = re.sub(r"\s+", " ", context.get_text(" ", strip=True)).strip()
+        if text:
+            return text
+    return None
+
+
+def fetch_page_metadata(session, url, *, include_article_text=False):
     if not public_http_url(url):
         raise ValueError("URL is not a public HTTP(S) URL")
 
@@ -224,4 +255,6 @@ def fetch_page_metadata(session, url):
         "content_type": content_type[:100] if content_type else None,
         "extractor": "html",
     }
+    if include_article_text:
+        metadata["article_text"] = _article_text(soup, nodes, final_url)
     return {key: value for key, value in metadata.items() if filled(value)}
