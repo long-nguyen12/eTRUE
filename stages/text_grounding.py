@@ -4,6 +4,7 @@ import json
 from stages.text_validation import TEXT_OUTPUT_FIELDS
 from utils.files import trim
 from utils.records import normalize_date
+from utils.schema import VERIFICATION_DEFAULTS
 
 
 def bounded_value(value, length=1000):
@@ -62,21 +63,21 @@ def text_input(record, extra):
     transcript = normalized_video.get("video_transcript")
     if not str(transcript or "").strip():
         transcript = video.get("video_transcript")
-    verification = extra.get("verification") or {}
-    source_verification = verification.get("source") or {}
-    date_verification = verification.get("date") or {}
-    motivation_verification = verification.get("motivation") or {}
+    source_verification = extra.get("source") or {}
+    date_verification = extra.get("date") or {}
+    motivation_verification = extra.get("motivation") or {}
     candidate_facts = {}
-    for pillar, values in verification.items():
+    for pillar in VERIFICATION_DEFAULTS:
+        values = extra.get(pillar) or {}
         for field, value in values.items():
             if field in TEXT_OUTPUT_FIELDS or "mismatch" in field or value is None or value == []:
                 continue
             if field != "near_duplicate_matches":
                 candidate_facts[pillar + "." + field] = bounded_value(value)
-    vision = (extra.get("automation") or {}).get("vision") or {}
+    vision = (extra.get("stage_results") or {}).get("vision") or {}
     if vision.get("status") != "ok":
         vision = None
-    search = (extra.get("automation") or {}).get("search") or {}
+    search = (extra.get("stage_results") or {}).get("search") or {}
     image_search = search.get("image_search") or {}
     reverse_image_candidates = None
     if image_search:
@@ -164,7 +165,7 @@ def text_input(record, extra):
         "candidate_facts": candidate_facts,
         "visual_analysis": vision,
         "web_retrieval": bounded_web_retrieval(
-            (extra.get("automation") or {}).get("web")
+            (extra.get("stage_results") or {}).get("web")
         ),
         "web_search_candidates": web_search_candidates,
         "reverse_image_candidates": reverse_image_candidates,
@@ -186,7 +187,7 @@ def build_text_grounding(record, extra):
     supplied_evidence = text_input(record, extra)
     grounding_text = json.dumps(supplied_evidence, ensure_ascii=False)
     current_video = supplied_evidence.get("current_video") or {}
-    date_verification = (extra.get("verification") or {}).get("date") or {}
+    date_verification = extra.get("date") or {}
     event_evidence = {
         "claim": supplied_evidence.get("claim"),
         "fact_check_article": supplied_evidence.get("fact_check_article"),

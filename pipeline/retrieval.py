@@ -256,8 +256,11 @@ def inspect_page(session, url, *, require_body=True):
     title = meta("og:title", "twitter:title") or _clean(
         title_node.get_text(" ", strip=True) if title_node else "", 1000
     )
+    # Site menus and footers often link a "Fact Check" section; that does not make the page one.
     headers = " ".join(
-        tag.get_text(" ", strip=True) for tag in soup.find_all(["h1", "h2"])
+        tag.get_text(" ", strip=True)
+        for tag in soup.find_all(["h1", "h2"])
+        if not tag.find_parent(["nav", "footer"])
     )
     if is_factcheck_text(title + " " + headers):
         return None
@@ -311,12 +314,13 @@ def inspect_page(session, url, *, require_body=True):
                 or is_factcheck_url(publisher_url)
             ):
                 return None
-    if is_factcheck_text(soup.get_text(" ", strip=True)):
-        return None
     for tag in soup.find_all(
         ["script", "style", "noscript", "nav", "footer", "header", "form"]
     ):
         tag.decompose()
+    # Screen the remaining page, not the site chrome removed above.
+    if is_factcheck_text(soup.get_text(" ", strip=True)):
+        return None
     body_text = _page_content(soup, title, description)
     if is_factcheck_text(body_text):
         return None
@@ -358,7 +362,7 @@ class _ReplayResponse:
 class _MetadataSession:
     def __init__(self, page):
         self.page = page or {}
-        from utils.utils import normalize_social_url
+        from utils.social_url import normalize_social_url
 
         allowed = set()
         for key in ("final_url", "canonical_url", "original_url"):
@@ -371,7 +375,7 @@ class _MetadataSession:
         self.allowed = allowed
 
     def get(self, url, **kwargs):
-        from utils.utils import normalize_social_url
+        from utils.social_url import normalize_social_url
 
         normalized = normalize_social_url(url).get("url") or url
         if (

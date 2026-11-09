@@ -1,88 +1,86 @@
+"""Enrich eTRUE sidecars stage by stage."""
+
 import argparse
-import os
+import importlib
+import logging
 from pathlib import Path
 
 from stages import PIPELINE_STAGES
-from stages.audit import run as run_audit
-from stages.bootstrap import run as run_bootstrap
-from stages.export import run as run_export
-from stages.factcheck import run as run_factcheck
-from stages.geocode import run as run_geocode
-from stages.location import run as run_location
-from stages.match import run as run_matches
-from stages.search import run as run_search
-from stages.text import run as run_text
-from stages.vision import run as run_vision
-from stages.web import run as run_web
+from utils.cache import configure_cache
 from utils.records import selected_records
 
+log = logging.getLogger("etrue")
 
-def parse_args():
+# Stages that share one loaded Qwen model (see stages/qwen.py).
+QWEN_STAGES = {"vision", "text", "factcheck"}
+
+
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=PIPELINE_STAGES + ("all",))
     parser.add_argument("--source", type=Path, default=Path("data/TRUE_Dataset"))
     parser.add_argument("--output", type=Path, default=Path("data/eTRUE"))
-    parser.add_argument(
-        "--ids", default="all", help="ID file or 'all' (default: all records)"
-    )
-    parser.add_argument(
-        "--limit", type=int, default=None, help="Limit the number of records to process"
-    )
-    parser.add_argument(
-        "--force", action="store_true", help="Overwrite existing bootstrap fields"
-    )
-    parser.add_argument(
-        "--offline",
-        action="store_true",
-        help="Load Hugging Face models from cache only",
-    )
+    parser.add_argument("--ids", default="all", help="ID file or 'all' (default: all records)")
+    parser.add_argument("--limit", type=int, default=None, help="Limit the number of records to process")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing bootstrap fields")
     parser.add_argument("--clip-threshold", type=float, default=0.95)
-    return parser.parse_args()
+    parser.add_argument(
+        "--resume", action="store_true",
+        help="Skip records whose stage result already succeeded and is not stale",
+    )
+    parser.add_argument("--batch-size", type=int, default=4, help="Records per GPU batch (vision, text, factcheck)")
+    parser.add_argument("--workers", type=int, default=8, help="Parallel records for web; search uses half")
+    parser.add_argument("--cache", type=Path, default=None, help="Network cache file (default: OUTPUT/cache/network.sqlite)")
+    parser.add_argument("--no-cache", action="store_true", help="Always call network services")
+    parser.add_argument("--verbose", action="store_true", help="Log raw model outputs")
+    return parser.parse_args(argv)
 
 
-def run_stage(stage, args, records, model_cache):
-    print("starting", stage, "for", len(records), "records", flush=True)
+def run_stage(stage, args, records):
+    log.info("starting %s for %d records", stage, len(records))
+    module = importlib.import_module("stages." + stage)
+    resume = {"resume": args.resume}
     if stage == "bootstrap":
-        run_bootstrap(records, args.source, args.output, args.force)
-    elif stage == "match":
-        run_matches(
-            records,
-            args.source,
-            args.output,
-            model_cache,
-            args.clip_threshold,
-            args.offline,
-        )
-    elif stage == "vision":
-        run_vision(records, args.source, args.output, model_cache, args.offline)
-    elif stage == "web":
-        run_web(records, args.output)
-    elif stage == "search":
-        run_search(records, args.source, args.output)
-    elif stage == "text":
-        run_text(records, args.output, model_cache, args.offline)
-    elif stage == "factcheck":
-        run_factcheck(records, args.output, model_cache, args.offline)
-    elif stage == "location":
-        run_location(records, args.output, model_cache, args.offline)
-    elif stage == "geocode":
-        run_geocode(records, args.output)
-    elif stage == "audit":
-        run_audit(records, args.output)
-    elif stage == "export":
-        run_export(records, args.output)
+        return module.run(records, args.source, args.output, args.force, **resume)
+    if stage == "match":
+        return module.run(records, args.source, args.output, args.clip_threshold)
+    if stage == "vision":
+        return module.run(records, args.source, args.output, batch_size=args.batch_size, **resume)
+    if stage in {"text", "factcheck"}:
+        return module.run(records, args.output, batch_size=args.batch_size, **resume)
+    if stage == "web":
+        return module.run(records, args.output, workers=args.workers, **resume)
+    if stage == "search":
+        return module.run(records, args.source, args.output, workers=max(1, args.workers // 2), **resume)
+    if stage in {"location", "geocode"}:
+        return module.run(records, args.output, **resume)
+    if stage in {"audit", "export"}:
+        return module.run(records, args.output)
+    raise ValueError("No runner for stage " + stage)
 
 
-def main():
-    args = parse_args()
+def main(argv=None):
+    args = parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+    for noisy in ("httpx", "urllib3", "filelock", "huggingface_hub"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    configure_cache(None if args.no_cache else args.cache or args.output / "cache" / "network.sqlite")
 
     records = selected_records(args.source, args.ids, args.limit)
-
-    model_cache = args.output / "models"
-    model_cache.mkdir(parents=True, exist_ok=True)
     stage_names = PIPELINE_STAGES if args.stage == "all" else (args.stage,)
-    for stage in stage_names:
-        run_stage(stage, args, records, model_cache)
+    last_qwen_stage = next((name for name in reversed(stage_names) if name in QWEN_STAGES), None)
+    try:
+        for stage in stage_names:
+            run_stage(stage, args, records)
+            if stage == last_qwen_stage:
+                from stages.qwen import release_qwen
+
+                release_qwen()
+    finally:
+        configure_cache(None)
 
 
 if __name__ == "__main__":

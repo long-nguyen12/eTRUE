@@ -117,6 +117,34 @@ KNOWN_SOURCES = {
 }
 
 
+# Publishers trusted as factcheck stage inputs. Subdomains match too
+# (factcheck.afp.com matches afp.com).
+REPUTABLE_DOMAINS = {
+    # Outlets in KNOWN_SOURCES.
+    "afp.com", "apnews.com", "ap.org", "bbc.com", "bbc.co.uk", "c-span.org", "cnn.com",
+    "cnbc.com", "theguardian.com", "dw.com", "abcnews.go.com", "cbsnews.com", "pbs.org",
+    "foxnews.com", "nbcnews.com", "nytimes.com", "reuters.com", "washingtonpost.com",
+    "usatoday.com", "news.sky.com", "france24.com", "aljazeera.com", "today.com",
+    # Other established news organizations.
+    "npr.org", "bloomberg.com", "wsj.com", "ft.com", "economist.com", "latimes.com",
+    "politico.com", "axios.com", "time.com", "euronews.com", "cbc.ca", "abc.net.au",
+    # Fact-checking organizations.
+    "snopes.com", "politifact.com", "factcheck.org", "fullfact.org", "leadstories.com",
+    # Intergovernmental bodies.
+    "who.int", "un.org", "europa.eu",
+}
+OFFICIAL_DOMAIN = re.compile(r"(?:^|\.)(?:gov|mil)(?:\.[a-z]{2})?$|(?:^|\.)gouv\.[a-z]{2}$")
+
+
+def is_reputable_url(url):
+    host = (urlparse(str(url or "").strip()).hostname or "").casefold().removeprefix("www.")
+    if not host:
+        return False
+    return bool(OFFICIAL_DOMAIN.search(host)) or any(
+        host == domain or host.endswith("." + domain) for domain in REPUTABLE_DOMAINS
+    )
+
+
 def _normalize_source_text(value):
     text = unquote(str(value or "").strip()).casefold()
     if re.match(r"^(?:https?://|www\.)", text):
@@ -198,13 +226,13 @@ def source_name_is_grounded(value, grounding_text):
 
 
 def apply_source_rules(extra, grounding_text, protected_source, evidence_ids):
-    source = extra["verification"]["source"]
+    source = extra["source"]
     original_source = source.get("original_source_name")
     uploader = source.get("uploader_name")
     field_evidence = extra.get("field_evidence", {})
     source_evidence = field_evidence.get(
-        "verification.source.original_source_name", []
-    ) + field_evidence.get("verification.source.uploader_name", [])
+        "source.original_source_name", []
+    ) + field_evidence.get("source.uploader_name", [])
     supporting_evidence = source_evidence or evidence_ids
 
     source_type = source.get("source_type")
@@ -233,7 +261,7 @@ def apply_source_rules(extra, grounding_text, protected_source, evidence_ids):
         else:
             source["source_type"] = "unknown"
         add_field_evidence(
-            extra, "verification.source.source_type", supporting_evidence
+            extra, "source.source_type", supporting_evidence
         )
 
     if not original_source:
@@ -250,5 +278,5 @@ def apply_source_rules(extra, grounding_text, protected_source, evidence_ids):
 
     source["source_is_uploader"] = source_entities_match(original_source, uploader)
     add_field_evidence(
-        extra, "verification.source.source_is_uploader", supporting_evidence
+        extra, "source.source_is_uploader", supporting_evidence
     )

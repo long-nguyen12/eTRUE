@@ -1,59 +1,26 @@
 import json
+import logging
 
 from stages import MODELS
+from stages.runner import pending_records, run_records
 from stages.text_grounding import build_text_grounding
 from stages.text_prompts import COMMON_RULES, TEXT_PROMPT_JOBS
 from stages.text_validation import apply_text_analysis, reset_text_analysis
-from utils.files import read_json, write_json
-from utils.model_output import parse_json_output, release_models
-from utils.records import sidecar_path
+from utils.model_output import parse_json_output
+
+log = logging.getLogger("etrue")
+
+DEFAULT_MAX_INPUT_TOKENS = 8192
 
 
-def generate_prompt_result(model, tokenizer, device, job, evidence):
-    import torch
-
-    messages = [
-        {"role": "system", "content": COMMON_RULES},
-        {
-            "role": "user",
-            "content": job["instructions"] + "\n\nEVIDENCE:\n" + evidence,
-        },
-    ]
-    prompt = tokenizer.apply_chat_template(
-        messages,
-        tokenize=True,
-        add_generation_prompt=True,
-        enable_thinking=False,
-    )
-    if job.get("max_input_tokens"):
-        inputs = tokenizer(prompt, return_tensors="pt", truncation=False)
-        if inputs["input_ids"].shape[-1] > job["max_input_tokens"]:
-            return {
-                "status": "error", "analysis": {}, "model": MODELS["text"],
-                "error": "Article prompt exceeds the input token budget; no text was truncated",
-            }
-        inputs = inputs.to(device)
-    else:
-        inputs = tokenizer(
-            prompt, return_tensors="pt", truncation=True, max_length=8192
-        ).to(device)
-    with torch.inference_mode():
-        output_ids = model.generate(
-            **inputs,
-            do_sample=False,
-            max_new_tokens=job["max_new_tokens"],
-            pad_token_id=tokenizer.eos_token_id,
-        )
-    generated = tokenizer.decode(
-        output_ids[0][inputs["input_ids"].shape[-1] :],
-        skip_special_tokens=True,
-    )
-    print("text", job["name"], "model output:", generated, flush=True)
-
+def parse_job_output(job, generated):
+    log.debug("text %s model output: %s", job["name"], generated)
     try:
         analysis = parse_json_output(generated)
         if isinstance(analysis, list) and len(analysis) == 1:
             analysis = analysis[0]
+        if not isinstance(analysis, dict):
+            raise ValueError("Model output is not a JSON object")
         return {
             "status": "ok",
             "analysis": {field: analysis.get(field) for field in job["fields"]},
@@ -68,83 +35,77 @@ def generate_prompt_result(model, tokenizer, device, job, evidence):
         }
 
 
-def generate_text_result(
-    model, tokenizer, device, grounding_text, event_grounding_text
-):
-    evidence = {"full": grounding_text, "event": event_grounding_text}
-    analysis = {}
-    parts = {}
+def generate_job_results(model, job, evidence_texts):
+    """Run one prompt job over several evidence texts in a single batch."""
+    budget = job.get("max_input_tokens", DEFAULT_MAX_INPUT_TOKENS)
+    results = [None] * len(evidence_texts)
+    batch = []
+    for index, evidence in enumerate(evidence_texts):
+        prompt = model.text_prompt(COMMON_RULES, job["instructions"] + "\n\nEVIDENCE:\n" + evidence)
+        if budget and model.count_tokens(prompt) > budget:
+            results[index] = {
+                "status": "error",
+                "analysis": {},
+                "model": MODELS["text"],
+                "error": "Prompt exceeds the input token budget; no text was truncated",
+            }
+        else:
+            batch.append((index, prompt))
+    outputs = model.generate_text([prompt for _, prompt in batch], job["max_new_tokens"])
+    for (index, _), generated in zip(batch, outputs):
+        results[index] = parse_job_output(job, generated)
+    return results
+
+
+def generate_text_results(model, groundings):
+    """Run every prompt job for a batch of (grounding_text, event_grounding_text)."""
+    analyses = [{} for _ in groundings]
+    parts = [{} for _ in groundings]
     for job in TEXT_PROMPT_JOBS:
-        job_evidence = evidence[job["evidence"]]
-        if job["name"] == "motivation":
-            job_evidence += "\n\nPROVISIONAL PROVENANCE/SOURCE:\n" + json.dumps(
-                {
-                    field: analysis[field]
+        evidence_texts = []
+        for index, (grounding_text, event_grounding_text) in enumerate(groundings):
+            evidence = grounding_text if job["evidence"] == "full" else event_grounding_text
+            if job["name"] == "motivation":
+                provisional = {
+                    field: analyses[index][field]
                     for field in TEXT_PROMPT_JOBS[0]["fields"]
-                    if field in analysis
-                },
-                ensure_ascii=False,
-            )
-        result = generate_prompt_result(
-            model,
-            tokenizer,
-            device,
-            job,
-            job_evidence,
+                    if field in analyses[index]
+                }
+                if provisional:
+                    evidence += "\n\nPROVISIONAL PROVENANCE/SOURCE:\n" + json.dumps(
+                        provisional, ensure_ascii=False
+                    )
+            evidence_texts.append(evidence)
+        for index, result in enumerate(generate_job_results(model, job, evidence_texts)):
+            parts[index][job["name"]] = result
+            if result["status"] == "ok":
+                analyses[index].update(result["analysis"])
+
+    results = []
+    for analysis, record_parts in zip(analyses, parts):
+        if all(part["status"] == "ok" for part in record_parts.values()):
+            status = "ok"
+        else:
+            status = "partial" if analysis else "parse_error"
+        results.append(
+            {"status": status, "analysis": analysis, "parts": record_parts, "model": MODELS["text"]}
         )
-        parts[job["name"]] = result
-        if result["status"] == "ok":
-            analysis.update(result["analysis"])
-
-    success_count = sum(part["status"] == "ok" for part in parts.values())
-    if success_count == len(parts):
-        status = "ok"
-    else:
-        status = "partial" if analysis else "parse_error"
-    return {
-        "status": status,
-        "analysis": analysis,
-        "parts": parts,
-        "model": MODELS["text"],
-    }
+    return results
 
 
-def run(records, output, model_cache, offline=False):
-    import torch
-    from transformers import AutoTokenizer, Qwen3_5ForCausalLM
+def run(records, output, *, model=None, batch_size=4, resume=False):
+    def process(items):
+        from stages.qwen import shared_qwen
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    dtype = torch.float16 if device == "cuda" else torch.float32
-    tokenizer = AutoTokenizer.from_pretrained(
-        MODELS["text"], cache_dir=str(model_cache), local_files_only=offline
-    )
-    model = Qwen3_5ForCausalLM.from_pretrained(
-        MODELS["text"],
-        cache_dir=str(model_cache),
-        dtype=dtype,
-        local_files_only=offline,
-    ).to(device)
-    model.eval()
+        groundings = [build_text_grounding(record, extra) for record, extra in items]
+        results = generate_text_results(model or shared_qwen(MODELS["text"]), groundings)
+        for (_, extra), (grounding_text, event_text), result in zip(items, groundings, results):
+            reset_text_analysis(extra)
+            if result["analysis"]:
+                apply_text_analysis(extra, result["analysis"], grounding_text, event_text)
+            extra.setdefault("stage_results", {})["text"] = result
 
-    for number, record in enumerate(records, 1):
-        sidecar_file = sidecar_path(output, record["claim_id"])
-        extra = read_json(sidecar_file)
-        grounding_text, event_grounding_text = build_text_grounding(record, extra)
-        result = generate_text_result(
-            model,
-            tokenizer,
-            device,
-            grounding_text,
-            event_grounding_text,
-        )
-
-        reset_text_analysis(extra)
-        if result["analysis"]:
-            apply_text_analysis(
-                extra, result["analysis"], grounding_text, event_grounding_text
-            )
-        extra.setdefault("automation", {})["text"] = result
-        write_json(sidecar_file, extra)
-        if number % 10 == 0:
-            print("text", number, "/", len(records), flush=True)
-    release_models(model, tokenizer)
+    pending = pending_records("text", records, output, resume)
+    # Similar prompt lengths in one batch waste less padding.
+    pending.sort(key=lambda item: len(json.dumps(build_text_grounding(item[0], item[2]))))
+    return run_records("text", records, output, process, batch_size=batch_size, pending=pending)

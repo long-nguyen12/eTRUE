@@ -1,26 +1,21 @@
-
 import json
+import logging
 from collections import Counter
 
 from stages import MODELS
 from utils.files import now, read_json, write_json
-from utils.media_metadata import CORE_METADATA_FIELDS
+from utils.media_metadata import CORE_METADATA_FIELDS, METADATA_FIELD_PATHS
 from utils.records import sidecar_path
+from utils.schema import VERIFICATION_DEFAULTS
 
-
-METADATA_FIELD_PATHS = {
-    "uploader_name": "verification.source.uploader_name",
-    "uploader_profile": "verification.source.uploader_profile",
-    "upload_date": "verification.date.video_upload_date",
-    "title": "verification.motivation.original_caption",
-    "description": "verification.motivation.original_description",
-}
+log = logging.getLogger("etrue")
 
 
 def verification_fields(extra):
-    for pillar, values in extra.get("verification", {}).items():
+    for pillar in VERIFICATION_DEFAULTS:
+        values = extra.get(pillar) or {}
         for field, value in values.items():
-            yield "verification." + pillar + "." + field, value
+            yield pillar + "." + field, value
 
 
 def is_filled(value):
@@ -34,6 +29,7 @@ def run(records, output, report_path=None):
     stage_issues = []
     evidence_types = Counter()
     stale_metadata_links = []
+    stale_stages = Counter()
     for record in records:
         extra = read_json(sidecar_path(output, record["claim_id"]))
         links = extra.get("field_evidence", {})
@@ -57,9 +53,11 @@ def run(records, output, report_path=None):
                         "evidence_ids": missing,
                     }
                 )
-        for stage, result in (extra.get("automation") or {}).items():
+        for stage, result in (extra.get("stage_results") or {}).items():
             if not isinstance(result, dict):
                 continue
+            if result.get("stale_after"):
+                stale_stages[stage] += 1
             status = result.get("status")
             errors = result.get("errors") or []
             if status in {"error", "parse_error", "low_quality"} or errors:
@@ -71,7 +69,7 @@ def run(records, output, report_path=None):
                         "errors": errors[:3] if isinstance(errors, list) else [str(errors)],
                     }
                 )
-        web = (extra.get("automation") or {}).get("web") or {}
+        web = (extra.get("stage_results") or {}).get("web") or {}
         web_metadata = web.get("metadata") or {}
         platform_evidence = {
             evidence.get("id")
@@ -96,10 +94,12 @@ def run(records, output, report_path=None):
         "stage_issue_examples": stage_issues[:50],
         "stale_metadata_evidence_links": len(stale_metadata_links),
         "stale_metadata_examples": stale_metadata_links[:50],
+        # Stage results computed before an earlier stage was re-run; re-run these stages.
+        "stale_stage_results": dict(sorted(stale_stages.items())),
         "evidence_types": dict(sorted(evidence_types.items())),
         "models": MODELS,
         "generated_at": now(),
     }
     write_json(report_path or output / "enrichment_report.json", report)
-    print(json.dumps(report, indent=2), flush=True)
+    log.info("audit report: %s", json.dumps(report, indent=2))
     return report

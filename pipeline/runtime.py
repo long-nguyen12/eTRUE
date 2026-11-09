@@ -13,7 +13,10 @@ from stages.vision import VISION_PROMPT, evenly_spaced, normalize_vision_analysi
 
 from .output_schemas import VisionOutput, parse_json_object, validate_output
 
-CONTEXT_TOKENS = 8192
+# Total prompt + generated tokens per call. Qwen3.5 accepts 262,144 positions; at 32k the
+# KV cache of its six full-attention layers stays under 0.5 GB, and pillar agents see most
+# retrieved pages instead of the first two (8,192 also overflowed three-component verdicts).
+CONTEXT_TOKENS = 32768
 
 
 def _json_object(text):
@@ -42,13 +45,21 @@ def _json_object(text):
     return parse_json_object(text)
 
 
+def model_dtype():
+    """Qwen3.5 checkpoints are bfloat16; FP16 can overflow their activations, so keep bf16
+    whenever the GPU supports it (Ampere and newer, e.g. A6000) and use FP16 otherwise."""
+    return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+
+
 def _evidence_ids(items):
     return [item["id"] for item in items if isinstance(item, dict) and item.get("id")]
 
 
 class QwenRuntime:
-    def __init__(self, model_cache: Path):
+    def __init__(self, model_cache: Path, model_id: str | None = None):
         self.model_cache = Path(model_cache)
+        # One multimodal model serves text and vision (e.g. Qwen/Qwen3.5-4B or -9B).
+        self.model_name = model_id or MODELS["text"]
         self.model = self.tokenizer = self.processor = None
         self.model_id = None
         self.last_evidence_ids = []
@@ -62,7 +73,7 @@ class QwenRuntime:
             self.model = AutoModelForMultimodalLM.from_pretrained(
                 model_id,
                 cache_dir=str(self.model_cache),
-                dtype=torch.float16,
+                dtype=model_dtype(),
                 device_map={"": self.device},
             )
             self.model.eval()
@@ -72,12 +83,12 @@ class QwenRuntime:
             raise
 
     def load_text(self):
-        self._load_model(MODELS["text"])
+        self._load_model(self.model_name)
         if self.tokenizer is not None:
             return
         try:
             self.tokenizer = AutoTokenizer.from_pretrained(
-                MODELS["text"], cache_dir=str(self.model_cache)
+                self.model_name, cache_dir=str(self.model_cache)
             )
         except Exception:
             self.unload()
@@ -116,7 +127,9 @@ class QwenRuntime:
 
         inputs = encode()
         if inputs["input_ids"].shape[-1] + max_new_tokens > CONTEXT_TOKENS:
-            raise ValueError("Claim and non-evidence context exceed the 8192-token budget")
+            raise ValueError(
+                f"Claim and non-evidence context exceed the {CONTEXT_TOKENS}-token budget"
+            )
         for item in evidence:
             selected["evidence"].append(item)
             candidate = encode()
@@ -182,10 +195,10 @@ class QwenRuntime:
             from PIL import Image
             from transformers import AutoProcessor
 
-            self._load_model(MODELS["vision"])
+            self._load_model(self.model_name)
             if self.processor is None:
                 self.processor = AutoProcessor.from_pretrained(
-                    MODELS["vision"],
+                    self.model_name,
                     cache_dir=str(self.model_cache),
                     max_pixels=1280 * 28 * 28,
                 )
@@ -215,7 +228,7 @@ class QwenRuntime:
                 **analysis,
                 "status": "ok",
                 "frames": [str(frame) for frame in selected],
-                "model": MODELS["vision"],
+                "model": self.model_name,
             }
         finally:
             inputs = None

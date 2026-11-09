@@ -1,7 +1,8 @@
 from pillars.source import get_platform_source
 from utils.evidence import add_evidence, add_field_evidence, remove_evidence_type
-from utils.files import read_json, trim, write_json
-from utils.records import normalize_date, sidecar_path
+from stages.runner import each_record, run_records
+from utils.files import trim
+from utils.records import normalize_date
 
 
 def import_existing_evidence(extra, data):
@@ -22,98 +23,101 @@ def import_existing_evidence(extra, data):
         )
 
 
-def run(records, source, output, force=False):
-    for number, record in enumerate(records, 1):
-        path = sidecar_path(output, record["claim_id"])
-        extra = read_json(path)
-        data = record["data"]
-        video = data.get("video_information") or {}
-        verification = extra["verification"]
-        extra["rating"] = data.get("rating")
+def bootstrap_record(record, extra, source, force=False):
+    data = record["data"]
+    video = data.get("video_information") or {}
+    extra["rating"] = data.get("rating")
 
-        claim_evidence = add_evidence(
+    claim_evidence = add_evidence(
+        extra,
+        "claim_text",
+        record["path"].relative_to(source).as_posix(),
+        data.get("claim"),
+        fields=("motivation.claimed_framing",),
+    )
+    metadata_evidence = add_evidence(
+        extra,
+        "dataset_video_metadata",
+        record["path"].relative_to(source).as_posix(),
+        "Video URL, platform, upload date, title, and description imported from TRUE.",
+        fields=(
+            "date.video_upload_date",
+            "provenance.earliest_known_url",
+            "provenance.earliest_known_date",
+            "motivation.original_caption",
+            "motivation.original_description",
+        ),
+    )
+    article_evidence = add_evidence(
+        extra,
+        "fact_check_article",
+        data.get("url"),
+        trim(data.get("content"), 2000),
+    )
+    import_existing_evidence(extra, data)
+
+    transcript = video.get("video_transcript")
+    has_transcript = bool(str(transcript or "").strip())
+    normalized = extra["normalized_video_information"]
+    normalized["video_transcript"] = transcript if has_transcript else None
+    normalized["transcript_status"] = "available" if has_transcript else "missing"
+    normalized.pop("generated_transcript", None)
+    extra.get("stage_results", {}).pop("asr", None)
+    remove_evidence_type(extra, "asr_transcript")
+    if has_transcript:
+        add_evidence(
             extra,
-            "claim_text",
+            "dataset_transcript",
             record["path"].relative_to(source).as_posix(),
-            data.get("claim"),
-            fields=("verification.motivation.claimed_framing",),
+            trim(transcript, 2000),
         )
-        metadata_evidence = add_evidence(
+
+    if force or extra["motivation"]["claimed_framing"] is None:
+        extra["motivation"]["claimed_framing"] = data.get("claim")
+    upload_date = normalize_date(video.get("video_date"))
+    if force or extra["date"]["video_upload_date"] is None:
+        extra["date"]["video_upload_date"] = upload_date
+    if force or extra["provenance"]["earliest_known_url"] is None:
+        extra["provenance"]["earliest_known_url"] = video.get("video_url")
+        extra["provenance"]["earliest_known_date"] = upload_date
+        extra["provenance"]["provenance_status"] = "unknown"
+        add_field_evidence(
             extra,
-            "dataset_video_metadata",
-            record["path"].relative_to(source).as_posix(),
-            "Video URL, platform, upload date, title, and description imported from TRUE.",
-            fields=(
-                "verification.date.video_upload_date",
-                "verification.provenance.earliest_known_url",
-                "verification.provenance.earliest_known_date",
-                "verification.motivation.original_caption",
-                "verification.motivation.original_description",
-            ),
+            "provenance.provenance_status",
+            [metadata_evidence],
         )
-        article_evidence = add_evidence(
-            extra,
-            "fact_check_article",
-            data.get("url"),
-            trim(data.get("content"), 2000),
-        )
-        import_existing_evidence(extra, data)
+    if force or extra["motivation"]["original_caption"] is None:
+        extra["motivation"]["original_caption"] = video.get("video_headline")
+    if force or extra["motivation"]["original_description"] is None:
+        extra["motivation"]["original_description"] = video.get("video_description")
 
-        transcript = video.get("video_transcript")
-        has_transcript = bool(str(transcript or "").strip())
-        normalized = extra["normalized_video_information"]
-        normalized["video_transcript"] = transcript if has_transcript else None
-        normalized["transcript_status"] = "available" if has_transcript else "missing"
-        normalized.pop("generated_transcript", None)
-        extra.get("automation", {}).pop("asr", None)
-        remove_evidence_type(extra, "asr_transcript")
-        if has_transcript:
-            add_evidence(
-                extra,
-                "dataset_transcript",
-                record["path"].relative_to(source).as_posix(),
-                trim(transcript, 2000),
-            )
+    platform = extra["normalized_video_information"].get("platform")
+    official_source = get_platform_source(platform)
+    if official_source:
+        extra["source"]["uploader_name"] = official_source["name"]
+        extra["source"]["original_source_name"] = official_source["name"]
+        extra["source"]["source_type"] = official_source["source_type"]
+        extra["source"]["source_is_uploader"] = True
+        for field in (
+            "source.uploader_name",
+            "source.original_source_name",
+            "source.source_type",
+            "source.source_is_uploader",
+        ):
+            add_field_evidence(extra, field, [metadata_evidence])
 
-        if force or verification["motivation"]["claimed_framing"] is None:
-            verification["motivation"]["claimed_framing"] = data.get("claim")
-        upload_date = normalize_date(video.get("video_date"))
-        if force or verification["date"]["video_upload_date"] is None:
-            verification["date"]["video_upload_date"] = upload_date
-        if force or verification["provenance"]["earliest_known_url"] is None:
-            verification["provenance"]["earliest_known_url"] = video.get("video_url")
-            verification["provenance"]["earliest_known_date"] = upload_date
-            verification["provenance"]["provenance_status"] = "unknown"
-            add_field_evidence(
-                extra,
-                "verification.provenance.provenance_status",
-                [metadata_evidence],
-            )
-        if force or verification["motivation"]["original_caption"] is None:
-            verification["motivation"]["original_caption"] = video.get("video_headline")
-        if force or verification["motivation"]["original_description"] is None:
-            verification["motivation"]["original_description"] = video.get("video_description")
+    extra.setdefault("stage_results", {})["bootstrap"] = {
+        "claim_evidence": claim_evidence,
+        "metadata_evidence": metadata_evidence,
+        "article_evidence": article_evidence,
+    }
 
-        platform = extra["normalized_video_information"].get("platform")
-        official_source = get_platform_source(platform)
-        if official_source:
-            verification["source"]["uploader_name"] = official_source["name"]
-            verification["source"]["original_source_name"] = official_source["name"]
-            verification["source"]["source_type"] = official_source["source_type"]
-            verification["source"]["source_is_uploader"] = True
-            for field in (
-                "verification.source.uploader_name",
-                "verification.source.original_source_name",
-                "verification.source.source_type",
-                "verification.source.source_is_uploader",
-            ):
-                add_field_evidence(extra, field, [metadata_evidence])
 
-        extra.setdefault("automation", {})["bootstrap"] = {
-            "claim_evidence": claim_evidence,
-            "metadata_evidence": metadata_evidence,
-            "article_evidence": article_evidence,
-        }
-        write_json(path, extra)
-        if number % 100 == 0:
-            print("bootstrap", number, "/", len(records), flush=True)
+def run(records, source, output, force=False, *, resume=False):
+    return run_records(
+        "bootstrap",
+        records,
+        output,
+        each_record(lambda record, extra: bootstrap_record(record, extra, source, force)),
+        resume=resume,
+    )

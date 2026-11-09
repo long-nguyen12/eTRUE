@@ -112,6 +112,18 @@ def sidecar_path(output, claim_id):
     return output / "annotations" / (claim_id + ".json")
 
 
+def evenly_spaced(items, maximum):
+    """Pick up to ``maximum`` items spread across the sequence, keeping both ends."""
+    items = list(items)
+    if maximum <= 0:
+        return []
+    if len(items) <= maximum:
+        return items
+    if maximum == 1:
+        return [items[0]]
+    return [items[round(index * (len(items) - 1) / (maximum - 1))] for index in range(maximum)]
+
+
 def frame_paths(source, record):
     directory = source / (record["split"] + "_output") / record["claim_id"]
     return sorted(directory.glob("*.jpeg"), key=lambda path: int(path.stem))

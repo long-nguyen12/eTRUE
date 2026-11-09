@@ -134,6 +134,17 @@ def _article_text(soup, nodes, base_url):
 
 
 def fetch_page_metadata(session, url, *, include_article_text=False):
+    """Fetch page metadata, reusing cached pages when the cache is enabled."""
+    from utils.cache import cached
+
+    return cached(
+        "page",
+        {"url": url, "article_text": include_article_text},
+        lambda: _fetch_page_metadata(session, url, include_article_text=include_article_text),
+    )
+
+
+def _fetch_page_metadata(session, url, *, include_article_text=False):
     if not public_http_url(url):
         raise ValueError("URL is not a public HTTP(S) URL")
 

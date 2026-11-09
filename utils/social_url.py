@@ -1,5 +1,9 @@
 import re
+from functools import lru_cache
 from urllib.parse import urlparse, parse_qs, unquote
+
+from utils.cache import cached
+from utils.http import thread_session
 
 def normalize_social_url(url: str, resolve_redirects: bool = True) -> dict:
     original_url = url
@@ -306,26 +310,23 @@ def normalize_social_url(url: str, resolve_redirects: bool = True) -> dict:
     return result
 
 
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+)
+
+
+@lru_cache(maxsize=4096)
 def _resolve_redirect(url: str) -> str | None:
     import requests
 
-    try:
-        response = requests.get(
-            url,
-            allow_redirects=True,
-            timeout=10,
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 "
-                    "(Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) "
-                    "Chrome/130.0 Safari/537.36"
-                )
-            },
-        )
-
+    def resolve():
+        session = thread_session(BROWSER_USER_AGENT)
+        response = session.get(url, allow_redirects=True, timeout=10, stream=True)
+        response.close()
         return response.url
 
+    try:
+        return cached("redirect", url, resolve)
     except requests.RequestException:
         return None

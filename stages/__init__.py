@@ -1,8 +1,9 @@
+
 MODELS = {
     "clip": "openai/clip-vit-base-patch32",
     "transcript": "small",
-    "vision": "unsloth/Qwen3.5-4B",
-    "text": "unsloth/Qwen3.5-4B",
+    "vision": "Qwen/Qwen3.5-2B",
+    "text": "Qwen/Qwen3.5-2B",
     "location": "dslim/distilbert-NER",
 }
 

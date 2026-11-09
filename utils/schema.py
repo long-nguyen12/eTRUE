@@ -52,7 +52,7 @@ VERIFICATION_DEFAULTS = {
         "original_caption": None,
         "original_description": None,
         "original_context_category": None,
-        "motivation_mismatch_type": None,
+        "context_mismatch_type": None,
     },
 }
 
@@ -73,3 +73,37 @@ def project_verification(verification):
             for field, default in defaults.items()
         }
     return projected
+
+
+# Fields renamed since older sidecars, results and website payloads were written.
+LEGACY_FIELD_NAMES = {"motivation": {"motivation_mismatch_type": "context_mismatch_type"}}
+
+
+def rename_legacy_fields(verification):
+    """Rename legacy fields in a {pillar: fields} mapping in place; return whether anything changed."""
+    changed = False
+    for pillar, renames in LEGACY_FIELD_NAMES.items():
+        values = (verification or {}).get(pillar)
+        if not isinstance(values, dict):
+            continue
+        for old, new in renames.items():
+            if old in values:
+                value = values.pop(old)
+                if values.get(new) is None:
+                    values[new] = value
+                changed = True
+    return changed
+
+
+def record_pillars(record):
+    """Return the five pillars of a sidecar or result in either layout.
+
+    Current files keep pillars at the top level; older files and website
+    payloads nest them under ``verification``.
+    """
+    record = record or {}
+    nested = record.get("verification")
+    source = nested if isinstance(nested, dict) else record
+    pillars = {pillar: dict(source.get(pillar) or {}) for pillar in VERIFICATION_DEFAULTS}
+    rename_legacy_fields(pillars)
+    return project_verification(pillars)

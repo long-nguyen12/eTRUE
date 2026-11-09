@@ -3,6 +3,8 @@
 import argparse
 from pathlib import Path
 
+from utils.cache import configure_cache
+
 from .batch import run_true_test
 
 
@@ -22,16 +24,49 @@ def main(argv=None):
         "--limit", type=int, help="Maximum test records (positive integer)"
     )
     parser.add_argument("--model-cache", type=Path, default=Path("data/eTRUE/models"))
+    parser.add_argument(
+        "--model",
+        help="Multimodal model for text and vision, e.g. Qwen/Qwen3.5-4B or Qwen/Qwen3.5-9B "
+        "(default: stages.MODELS['text'])",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Keep ok/partial results already written by the same model; rerun the rest",
+    )
+    parser.add_argument(
+        "--reuse-evidence",
+        type=Path,
+        help="Evidence snapshot folder of an earlier run (OUTPUT/evidence): skip retrieval and "
+        "judge the same evidence; a missing snapshot is an error",
+    )
+    parser.add_argument(
+        "--cache",
+        type=Path,
+        help="Network cache file; share it between runs to reuse search results "
+        "(default: OUTPUT/cache/network.sqlite)",
+    )
+    parser.add_argument(
+        "--no-cache", action="store_true", help="Always call network services"
+    )
     args = parser.parse_args(argv)
+    configure_cache(
+        None if args.no_cache else args.cache or args.output_dir / "cache" / "network.sqlite"
+    )
     try:
         run_true_test(
             args.dataset,
             output_dir=args.output_dir,
             model_cache=args.model_cache,
             limit=args.limit,
+            model=args.model,
+            resume=args.resume,
+            evidence_dir=args.reuse_evidence,
         )
     except Exception as error:
         print(f"Error: {error}")
+    finally:
+        configure_cache(None)
 
 
 if __name__ == "__main__":

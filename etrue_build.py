@@ -1,27 +1,10 @@
-"""Build simple eTRUE extra annotations from the original TRUE dataset.
-
-Run this first, then ``python etrue_enrich.py bootstrap`` to import evidence
-before running the remaining enrichment stages.
-"""
-
 import argparse
-import hashlib
 from collections import Counter, defaultdict
 from pathlib import Path
 
 from utils.files import write_json
 from utils.records import canonical_video_key, load_records, normalize_date, normalize_platform
 from utils.schema import empty_verification
-
-
-def choose_split(group_key, seed):
-    digest = hashlib.sha256((str(seed) + ":" + group_key).encode("utf-8")).hexdigest()
-    bucket = int(digest[:8], 16) % 100
-    if bucket < 70:
-        return "train"
-    if bucket < 85:
-        return "validation"
-    return "test"
 
 
 def make_sidecar(record, source):
@@ -34,7 +17,7 @@ def make_sidecar(record, source):
         "claim_id": record["claim_id"],
         "rating": data.get("rating"),
         "source_file": record["path"].relative_to(source).as_posix(),
-        "legacy_split": record["legacy_split"],
+        "legacy_split": record["split"],
         "normalized_video_information": {
             "platform": normalize_platform(video.get("platform")),
             "video_date": normalize_date(video.get("video_date")),
@@ -48,7 +31,7 @@ def make_sidecar(record, source):
                 "text": data.get("claim"),
             }
         ],
-        "verification": empty_verification(),
+        **empty_verification(),
         "evidence": [],
         "field_evidence": {},
         "review": {
@@ -128,26 +111,28 @@ def make_report(records, split_by_id, group_by_id):
         "evidence_items": evidence_items,
         "referenced_evidence_items": referenced_evidence_items,
         "empty_evidence_relationships": empty_relationships,
-        "new_split_counts": dict(sorted(split_counts.items())),
-        "new_split_ratings": {
+        "split_counts": dict(sorted(split_counts.items())),
+        "split_ratings": {
             split: dict(sorted(counts.items())) for split, counts in sorted(split_ratings.items())
         },
         "url_duplicate_groups": len(duplicate_groups),
         "samples_in_url_duplicate_groups": sum(len(ids) for ids in duplicate_groups),
         "largest_url_duplicate_group": max((len(ids) for ids in duplicate_groups), default=1),
-        "split_grouping": "canonical video URL",
+        "split_grouping": "original TRUE Dataset splits",
     }
 
 
 def write_splits(output, split_by_id):
     split_dir = output / "splits"
     split_dir.mkdir(parents=True, exist_ok=True)
-    for split in ("train", "validation", "test"):
+    for split in ("train_val", "test"):
         ids = sorted(claim_id for claim_id, name in split_by_id.items() if name == split)
         (split_dir / (split + ".txt")).write_text("\n".join(ids) + "\n", encoding="utf-8")
+    for split in ("train", "validation"):
+        (split_dir / (split + ".txt")).unlink(missing_ok=True)
 
 
-def check_output(records, output, split_by_id, group_by_id):
+def check_output(records, output, split_by_id):
     expected_ids = {record["claim_id"] for record in records}
     annotation_dir = output / "annotations"
     actual_ids = {path.stem for path in annotation_dir.glob("*.json")}
@@ -157,7 +142,7 @@ def check_output(records, output, split_by_id, group_by_id):
         errors.append("Generated annotation IDs do not match source IDs")
 
     listed_ids = []
-    for split in ("train", "validation", "test"):
+    for split in ("train_val", "test"):
         path = output / "splits" / (split + ".txt")
         ids = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
         listed_ids.extend(ids)
@@ -166,17 +151,11 @@ def check_output(records, output, split_by_id, group_by_id):
     if len(listed_ids) != len(set(listed_ids)) or set(listed_ids) != expected_ids:
         errors.append("Split files must contain every ID exactly once")
 
-    group_splits = defaultdict(set)
-    for claim_id, group in group_by_id.items():
-        group_splits[group].add(split_by_id[claim_id])
-    if any(len(splits) != 1 for splits in group_splits.values()):
-        errors.append("A canonical video group crosses splits")
-
     if errors:
         raise ValueError("; ".join(errors))
 
 
-def build(source, output, seed=42, reset_annotations=False):
+def build(source, output, reset_annotations=False):
     records = load_records(source)
     annotation_dir = output / "annotations"
     annotation_dir.mkdir(parents=True, exist_ok=True)
@@ -187,16 +166,15 @@ def build(source, output, seed=42, reset_annotations=False):
         video = record["data"].get("video_information") or {}
         group = canonical_video_key(video.get("video_url"), record["claim_id"])
         group_by_id[record["claim_id"]] = group
-        split_by_id[record["claim_id"]] = choose_split(group, seed)
+        split_by_id[record["claim_id"]] = record["split"]
         annotation_path = annotation_dir / (record["claim_id"] + ".json")
         if reset_annotations or not annotation_path.exists():
             write_json(annotation_path, make_sidecar(record, source))
 
     write_splits(output, split_by_id)
     report = make_report(records, split_by_id, group_by_id)
-    report["split_seed"] = seed
     write_json(output / "build_report.json", report)
-    check_output(records, output, split_by_id, group_by_id)
+    check_output(records, output, split_by_id)
     return report
 
 
@@ -204,7 +182,6 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path("data/TRUE_Dataset"))
     parser.add_argument("--output", type=Path, default=Path("data/eTRUE"))
-    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--reset-annotations", action="store_true")
     return parser.parse_args()
 
@@ -214,12 +191,11 @@ def main():
     report = build(
         args.source,
         args.output,
-        args.seed,
         args.reset_annotations,
     )
-    counts = report["new_split_counts"]
-    print("Built {0} sidecars: {1} train, {2} validation, {3} test".format(
-        report["samples"], counts.get("train", 0), counts.get("validation", 0), counts.get("test", 0)
+    counts = report["split_counts"]
+    print("Built {0} sidecars: {1} train_val, {2} test".format(
+        report["samples"], counts.get("train_val", 0), counts.get("test", 0)
     ))
     print("Audit report: " + str(args.output / "build_report.json"))
 

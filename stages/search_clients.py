@@ -1,16 +1,27 @@
 import base64
+import hashlib
 import re
 from html import unescape
 
+from utils.cache import cached
 from utils.files import trim
+from utils.http import request
+from utils.records import evenly_spaced
 
 BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
 GOOGLE_VISION_URL = "https://vision.googleapis.com/v1/images:annotate"
 
 
 def brave_results(session, api_key, query):
-    response = session.get(
+    return cached("brave", query, lambda: _brave_results(session, api_key, query))
+
+
+def _brave_results(session, api_key, query):
+    response = request(
+        session,
+        "GET",
         BRAVE_URL,
+        provider="brave",
         headers={"Accept": "application/json", "X-Subscription-Token": api_key},
         params={"q": query, "count": 5},
         timeout=20,
@@ -34,6 +45,10 @@ def brave_results(session, api_key, query):
 
 
 def ddgs_results(query):
+    return cached("ddgs", query, lambda: _ddgs_results(query))
+
+
+def _ddgs_results(query):
     from ddgs import DDGS
 
     results = []
@@ -53,13 +68,7 @@ def ddgs_results(query):
 
 
 def select_keyframes(frames, maximum=3):
-    if len(frames) <= maximum:
-        return list(frames)
-    indexes = [
-        round(index * (len(frames) - 1) / (maximum - 1))
-        for index in range(maximum)
-    ]
-    return [frames[index] for index in indexes]
+    return evenly_spaced(frames, maximum)
 
 
 def clean_html_text(value, length):
@@ -98,18 +107,30 @@ def google_image_matches(session, api_key, frames, source=None):
     else:
         frames = list(frames)
     names = [frame_name(frame, source) for frame in frames]
-    response = session.post(
+    contents = [frame.read_bytes() for frame in frames]
+    key = [[name, hashlib.sha256(content).hexdigest()] for name, content in zip(names, contents)]
+    return cached(
+        "google_vision",
+        key,
+        lambda: _google_image_matches(session, api_key, names, contents),
+        keep=lambda result: not result["errors"],
+    )
+
+
+def _google_image_matches(session, api_key, names, contents):
+    response = request(
+        session,
+        "POST",
         GOOGLE_VISION_URL,
-        params={"key": api_key},
+        # A header keeps the key out of error messages stored in sidecars.
+        headers={"X-Goog-Api-Key": api_key},
         json={
             "requests": [
                 {
-                    "image": {
-                        "content": base64.b64encode(frame.read_bytes()).decode("ascii")
-                    },
+                    "image": {"content": base64.b64encode(content).decode("ascii")},
                     "features": [{"type": "WEB_DETECTION", "maxResults": 10}],
                 }
-                for frame in frames
+                for content in contents
             ]
         },
         timeout=30,

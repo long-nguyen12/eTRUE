@@ -18,10 +18,12 @@ requirements into the server environment and install FFmpeg/ffprobe on PATH::
     ffmpeg -version
     ffprobe -version
 
-Inference uses Qwen/Qwen3.5-4B, FP16, entirely on cuda:0. There is no CPU fallback
-or offload. Text and vision run sequentially using one multimodal model, retained
-across claims in a batch and released when the batch ends. The default cache is
-data/eTRUE/models; use --model-cache to select a server cache directory.
+Inference uses one multimodal Qwen model, entirely on cuda:0, in bfloat16 (the
+checkpoints' dtype; FP16 only on GPUs without bf16 support): --model selects
+it (for example Qwen/Qwen3.5-4B or Qwen/Qwen3.5-9B; default stages.MODELS["text"]).
+There is no CPU fallback or offload. Text and vision run sequentially using that
+model, retained across claims in a batch and released when the batch ends. The
+default cache is data/eTRUE/models; use --model-cache to select a server cache directory.
 Missing weights are downloaded through Transformers. The module does not load
 Whisper, even if the repository requirements installed faster-whisper.
 
@@ -40,11 +42,31 @@ to be entered or created manually::
     python -m pipeline
     python -m pipeline --limit 5
     python -m pipeline --model-cache /srv/models/etrue
+    python -m pipeline --model Qwen/Qwen3.5-4B --output-dir outputs/verification/qwen4b
+    python -m pipeline --model Qwen/Qwen3.5-4B --output-dir outputs/verification/qwen4b --resume
 
 The default dataset folder is data/TRUE_Dataset/test and the default output
 directory is outputs/verification/true_test. The first command processes the
 full test split; --limit 5 selects the first five records for a smoke run.
 Use --dataset to select another test folder or a TRUE_Dataset root.
+
+--resume keeps ok/partial results that the same model already wrote and reruns
+error results and records not yet processed. Network calls (Brave/DDGS search,
+reverse-image search, Wayback, Nominatim, platform metadata) are cached in
+OUTPUT/cache/network.sqlite; pass the same --cache file to several runs to reuse
+search results, or --no-cache to disable it. Retrieved pages are fetched again.
+
+Every run saves what the pillar and verdict agents consume — normalized claim,
+media and vision analysis, evidence and earlier errors — to OUTPUT/evidence/<ID>.json.
+To compare models or token budgets on identical evidence, reuse those snapshots::
+
+    python -m pipeline --model Qwen/Qwen3.5-9B --output-dir outputs/verification/qwen9b \
+        --reuse-evidence outputs/verification/qwen4b/evidence
+
+That run skips normalization, vision and retrieval, so their outputs come from the
+snapshot's model (recorded as evidence_model in each result); only the pillar and
+verdict agents use --model. A missing snapshot is recorded as an evidence error
+instead of retrieving fresh evidence.
 
 Python API
 ----------
@@ -98,13 +120,33 @@ Input videos are assumed to come from non-fact-checking sources. Their original
 metadata and supplied transcripts are preserved as unverified input, without ASR.
 Fact-check source filtering applies to retrieved web evidence.
 
-Outputs are results/<ID>.json, assets/<ID>/ and
-batch_report.json under --output-dir. The report is updated after every record.
+Outputs are results/<ID>.json, evidence/<ID>.json, assets/<ID>/, cache/ and
+batch_report.json under --output-dir. Each result records model and evidence_model;
+the report records model, context_tokens and dtype. The report is updated after every record.
 Every processed record has a result file, including ok, partial and error results.
 Record errors do not stop other records; a CUDA/model setup failure stops the
 batch immediately and leaves remaining records unprocessed. Run summaries
-report processed counts and verdict counts, not accuracy or gold labels.
+report processed counts and verdicts, not accuracy or gold labels.
 Output directories inside the source dataset are rejected.
+
+Evaluation
+~~~~~~~~~~
+
+Score finished runs against the original TRUE ratings, which are read only by this
+step and never enter prompts::
+
+    python -m pipeline.evaluate outputs/verification/qwen4b outputs/verification/qwen9b \
+        --output outputs/verification/comparison.json
+
+Ratings map onto TRUE/FALSE through LABEL_COMPOSITION; a rating without a mapping is
+counted under unmapped_ratings and not scored. No rating maps to NEI, so a predicted
+NEI is wrong for accuracy and recall; nei_rate reports it and decided_accuracy scores
+only TRUE/FALSE predictions. macro_f1 averages the TRUE and FALSE F1 scores. "all"
+counts technical errors as NEI, "completed" scores only ok/partial results, and
+by_rating breaks accuracy down per original rating. Each run gets evaluation.json;
+with several runs, they are also compared on the records every run has scored.
+On the TRUE test split (175 TRUE, 258 FALSE), always predicting FALSE scores
+accuracy 0.596 and macro_f1 0.373.
 
 To inspect/prepare inputs without loading Qwen or contacting search services::
 
@@ -300,7 +342,8 @@ Screening is heuristic: unidentified mirrors can still escape detection.
 Quote validation checks provenance and extraction constraints; semantic
 relevance/entailment still depends on Qwen and warrants review of the evidence.
 
-Text prompts reserve generated tokens within an 8192-token budget. Whole
+Text prompts reserve generated tokens within a 32768-token budget
+(pipeline.runtime.CONTEXT_TOKENS). Whole
 evidence items are selected without truncating the claim. An oversized non-evidence
 input is an explicit error. Pillar inputs prioritize platform metadata, vision and
 archive observations. An evidence item that cannot fit is skipped while later items
@@ -310,7 +353,7 @@ dates less precise than the claim cannot receive a supported date assessment.
 Normalization and pillar calls reserve 2048 output tokens. Vision reserves 512 and
 returns seven observation fields with short literal OCR/clues. Aggregation reserves
 2048 to 4096 tokens according to the number of components and required reviews,
-within the same 8192-token total context. Required aggregation quotes are not removed
+within the same 32768-token total context. Required aggregation quotes are not removed
 to make the packet fit; an oversized packet fails explicitly.
 
 A6000 smoke test

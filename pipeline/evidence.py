@@ -41,6 +41,10 @@ class EvidenceStore:
     def items(self):
         return list(self._items.values())
 
+    def restore(self, items):
+        """Reload items saved from another store (an evidence snapshot), keeping their IDs."""
+        self._items = {item["id"]: dict(item) for item in items}
+
     def add(
         self,
         type,

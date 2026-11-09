@@ -111,7 +111,7 @@ class MotivationFields(OutputModel):
     original_caption: str | None
     original_description: str | None
     original_context_category: Literal[tuple(sorted(CONTEXT_CATEGORIES))] | None
-    motivation_mismatch_type: Literal[tuple(sorted(MOTIVATION_MISMATCHES))] | None
+    context_mismatch_type: Literal[tuple(sorted(MOTIVATION_MISMATCHES))] | None
 
 
 PILLAR_FIELDS = {

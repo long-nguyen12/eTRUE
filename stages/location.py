@@ -7,17 +7,18 @@ from stages.location_extraction import (
     clean_location,
     extract_candidates,
 )
+from stages.runner import each_record, run_records
 from utils.evidence import add_evidence, add_field_evidence, remove_evidence_type
-from utils.files import read_json, trim, write_json
-from utils.model_output import release_models
-from utils.records import sidecar_path
+from utils.files import trim
+from utils.model_output import free_model_memory
 
 
 def build_sources(record, extra):
     data = record["data"]
-    motivation = extra["verification"]["motivation"]
+    motivation = extra["motivation"]
     video = extra["normalized_video_information"]
-    source_file = extra.get("source_file")
+    # Records created on the website have no TRUE source file.
+    source_file = extra.get("source_file") or record["path"].as_posix()
     sources = []
 
     def add(category, text, source, known=(), support_group=None):
@@ -67,7 +68,7 @@ def build_sources(record, extra):
                 support_group="fact_check",
             )
 
-    search = (extra.get("automation") or {}).get("search") or {}
+    search = (extra.get("stage_results") or {}).get("search") or {}
     retrieved_pages = list(search.get("results") or [])
     retrieved_pages += list((search.get("image_search") or {}).get("pages") or [])
     known_urls = [data.get("url"), video.get("video_url")]
@@ -100,7 +101,7 @@ def build_sources(record, extra):
             support_group="retrieved:" + hostname.casefold(),
         )
 
-    vision = (extra.get("automation") or {}).get("vision") or {}
+    vision = (extra.get("stage_results") or {}).get("vision") or {}
     if vision.get("status") == "ok":
         visual_text = "\n".join(
             str(item)
@@ -145,7 +146,7 @@ def choose_verified_location(candidates):
 def _stronger_existing_value(extra, field, value, stage_evidence_ids):
     if not value or not location_candidate_is_plausible(value):
         return False
-    path = "verification.location." + field
+    path = "location." + field
     linked = set((extra.get("field_evidence") or {}).get(path) or [])
     if linked - stage_evidence_ids:
         return True
@@ -163,8 +164,8 @@ def _candidate_evidence_id(evidence_ids, value):
 
 
 def apply_candidates(extra, result):
-    location = extra["verification"]["location"]
-    old_result = (extra.get("automation") or {}).get("location") or {}
+    location = extra["location"]
+    old_result = (extra.get("stage_results") or {}).get("location") or {}
     stage_evidence_ids = {
         evidence["id"]
         for evidence in extra.get("evidence") or []
@@ -251,7 +252,7 @@ def apply_candidates(extra, result):
 
     if evidence_ids:
         add_field_evidence(
-            extra, "verification.location.candidate_locations", list(evidence_ids.values())
+            extra, "location.candidate_locations", list(evidence_ids.values())
         )
     for field, value, selected in (
         ("claimed_location", claimed, selected_claimed if not preserve_claimed else None),
@@ -260,7 +261,7 @@ def apply_candidates(extra, result):
         evidence_id = _candidate_evidence_id(evidence_ids, selected)
         if value and evidence_id:
             add_field_evidence(
-                extra, "verification.location." + field, [evidence_id]
+                extra, "location." + field, [evidence_id]
             )
     if mismatch == "same" and not inputs_unchanged:
         matching_ids = [
@@ -271,48 +272,40 @@ def apply_candidates(extra, result):
         if matching_ids:
             add_field_evidence(
                 extra,
-                "verification.location.location_mismatch_type",
+                "location.location_mismatch_type",
                 list(dict.fromkeys(matching_ids)),
             )
 
 
-def load_recognizer(model_cache, offline):
+def load_recognizer():
     import torch
-    from transformers import AutoModelForTokenClassification, AutoTokenizer, pipeline
+    from transformers import pipeline
 
-    options = {"cache_dir": str(model_cache), "local_files_only": offline}
-    tokenizer = AutoTokenizer.from_pretrained(MODELS["location"], **options)
-    model = AutoModelForTokenClassification.from_pretrained(MODELS["location"], **options)
-    recognizer = pipeline(
+    return pipeline(
         "token-classification",
-        model=model,
-        tokenizer=tokenizer,
+        model=MODELS["location"],
         aggregation_strategy="simple",
         device=0 if torch.cuda.is_available() else -1,
     )
 
-    return recognizer, model, tokenizer
 
+def run(records, output, *, resume=False):
+    recognizer = None
 
-def run(records, output, model_cache, offline=False):
-    recognizer = model = tokenizer = None
-
-    for number, record in enumerate(records, 1):
-        sidecar_file = sidecar_path(output, record["claim_id"])
-        extra = read_json(sidecar_file)
+    def process_one(record, extra):
+        nonlocal recognizer
         if recognizer is None:
-            recognizer, model, tokenizer = load_recognizer(model_cache, offline)
+            recognizer = load_recognizer()
         result = {
             "status": "ok",
             "model": MODELS["location"],
             "candidates": extract_candidates(build_sources(record, extra), recognizer),
         }
-
         apply_candidates(extra, result)
-        extra.setdefault("automation", {})["location"] = result
-        write_json(sidecar_file, extra)
-        if number % 10 == 0:
-            print("location", number, "/", len(records), flush=True)
+        extra.setdefault("stage_results", {})["location"] = result
 
-    if model is not None:
-        release_models(recognizer, model, tokenizer)
+    try:
+        return run_records("location", records, output, each_record(process_one), resume=resume)
+    finally:
+        recognizer = None
+        free_model_memory()

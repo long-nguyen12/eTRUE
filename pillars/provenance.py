@@ -158,7 +158,7 @@ def _merge_matches(matches):
 
 
 def _collect_search_matches(extra, pages, text_results, evidence_by_url):
-    provenance = extra["verification"]["provenance"]
+    provenance = extra["provenance"]
     matches = [
         match
         for match in provenance.get("near_duplicate_matches") or []
@@ -178,7 +178,7 @@ def _collect_search_matches(extra, pages, text_results, evidence_by_url):
     provenance["near_duplicate_matches"] = matches
     if match_evidence:
         add_field_evidence(
-            extra, "verification.provenance.near_duplicate_matches", match_evidence
+            extra, "provenance.near_duplicate_matches", match_evidence
         )
     return matches, page_by_url
 
@@ -196,8 +196,7 @@ def _select_earliest(matches, current):
 
 
 def _apply_earliest_dates(extra, earliest, matches, current_url, existing_url):
-    verification = extra["verification"]
-    provenance = verification["provenance"]
+    provenance = extra["provenance"]
     provenance["earliest_known_url"] = earliest.get("url")
     provenance["earliest_known_date"] = earliest["date"]
     online_dates = [earliest["date"]]
@@ -207,18 +206,17 @@ def _apply_earliest_dates(extra, earliest, matches, current_url, existing_url):
         for match in matches
     ):
         online_dates.append(
-            normalize_date(verification["date"].get("earliest_online_date"))
+            normalize_date(extra["date"].get("earliest_online_date"))
         )
-    verification["date"]["earliest_online_date"] = min(
+    extra["date"]["earliest_online_date"] = min(
         date for date in online_dates if date
     )
 
 
 def _apply_earliest_context(extra, earliest, current, matches, page_by_url, evidence_by_url):
-    verification = extra["verification"]
-    provenance = verification["provenance"]
+    provenance = extra["provenance"]
     current_url = current["url"]
-    upload_date = normalize_date(verification["date"].get("video_upload_date"))
+    upload_date = normalize_date(extra["date"].get("video_upload_date"))
     earliest_url = earliest.get("url")
     page = page_by_url.get(earliest_url)
     if _same_url(earliest_url, current_url):
@@ -231,9 +229,9 @@ def _apply_earliest_context(extra, earliest, current, matches, page_by_url, evid
         if provenance["provenance_status"] == "earlier version found":
             add_field_evidence(
                 extra,
-                "verification.provenance.provenance_status",
+                "provenance.provenance_status",
                 (extra.get("field_evidence") or {}).get(
-                    "verification.provenance.earliest_known_date", []
+                    "provenance.earliest_known_date", []
                 ),
             )
         return
@@ -260,14 +258,14 @@ def _apply_earliest_context(extra, earliest, current, matches, page_by_url, evid
     evidence_id = evidence_by_url.get(page.get("url")) or evidence_by_url.get(earliest_url)
     evidence_ids = [evidence_id] if evidence_id else []
     for field in (
-        "verification.provenance.provenance_status",
-        "verification.provenance.earliest_known_url",
-        "verification.provenance.earliest_known_date",
-        "verification.date.earliest_online_date",
+        "provenance.provenance_status",
+        "provenance.earliest_known_url",
+        "provenance.earliest_known_date",
+        "date.earliest_online_date",
     ):
         add_field_evidence(extra, field, evidence_ids)
 
-    motivation = verification["motivation"]
+    motivation = extra["motivation"]
     title = page.get("title")
     description = page.get("description") or page.get("context_excerpt")
     context = " — ".join(value for value in (title, description) if value)
@@ -279,20 +277,20 @@ def _apply_earliest_context(extra, earliest, current, matches, page_by_url, evid
         provenance["previous_context_summary"] = context[:800]
         add_field_evidence(
             extra,
-            "verification.provenance.previous_context_summary",
+            "provenance.previous_context_summary",
             evidence_ids,
         )
     if title:
         motivation["original_caption"] = title
-        add_field_evidence(extra, "verification.motivation.original_caption", evidence_ids)
+        add_field_evidence(extra, "motivation.original_caption", evidence_ids)
     if description:
         motivation["original_description"] = description
-        add_field_evidence(extra, "verification.motivation.original_description", evidence_ids)
+        add_field_evidence(extra, "motivation.original_description", evidence_ids)
 
     source_name = page.get("author") or page.get("site_name")
     if source_name:
-        verification["source"]["original_source_name"] = source_name
-        add_field_evidence(extra, "verification.source.original_source_name", evidence_ids)
+        extra["source"]["original_source_name"] = source_name
+        add_field_evidence(extra, "source.original_source_name", evidence_ids)
 
 
 def apply_search_provenance(
@@ -302,14 +300,13 @@ def apply_search_provenance(
     text_results=(),
 ):
     evidence_by_url = evidence_by_url or {}
-    verification = extra["verification"]
-    provenance = verification["provenance"]
+    provenance = extra["provenance"]
     matches, page_by_url = _collect_search_matches(
         extra, (image_search or {}).get("pages") or [], text_results, evidence_by_url
     )
     current = {
         "url": extra.get("normalized_video_information", {}).get("video_url"),
-        "date": normalize_date(verification["date"].get("video_upload_date")),
+        "date": normalize_date(extra["date"].get("video_upload_date")),
         "priority": 0,
     }
     existing_url = provenance.get("earliest_known_url")

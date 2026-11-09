@@ -84,12 +84,12 @@ def prepare_media(payload: dict, work_dir: Path) -> dict:
         try:
             video_path = _download_video(payload["post_url"], work_dir)
         except Exception as error:
-            print(f"Error downloading video: {error}")
+            result["errors"].append({"stage": "media", "message": str(error)[:500]})
             return result
     result["video_path"] = str(video_path)
     try:
         frames, timestamps, errors = _sample_frames(video_path, work_dir)
         result.update(frames=frames, frame_timestamps=timestamps, errors=errors)
     except (OSError, subprocess.SubprocessError, ValueError, TypeError) as error:
-        print(f"Error sampling frames: {error}")
+        result["errors"].append({"stage": "frames", "message": str(error)[:500]})
     return result

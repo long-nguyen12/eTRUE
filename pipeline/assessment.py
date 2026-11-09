@@ -36,7 +36,7 @@ ENUMS = {
     "date_mismatch_type": DATE_MISMATCHES,
     "location_mismatch_type": LOCATION_MISMATCHES,
     "original_context_category": CONTEXT_CATEGORIES,
-    "motivation_mismatch_type": MOTIVATION_MISMATCHES,
+    "context_mismatch_type": MOTIVATION_MISMATCHES,
 }
 
 BOOLEANS = {
@@ -422,7 +422,18 @@ def analyze_component(component, store, runtime, errors, media_reference=None):
 
     grounded = " ".join(e["observation"] for e in store.items if e.get("verified"))
     apply_provenance_rules(verification)
-    apply_source_rules(extra, grounded, None, [])
+    rule_extra = {
+        **verification,
+        "field_evidence": {
+            path.removeprefix("verification."): ids
+            for path, ids in extra["field_evidence"].items()
+        },
+    }
+    apply_source_rules(rule_extra, grounded, None, [])
+    extra["field_evidence"] = {
+        "verification." + path: ids
+        for path, ids in rule_extra["field_evidence"].items()
+    }
     apply_date_rules(verification)
     location = verification["location"]
     location_citations = (
@@ -431,13 +442,13 @@ def analyze_component(component, store, runtime, errors, media_reference=None):
     )
     if not location["verified_location"] and len(location_citations) == 1:
         citation = location_citations[0]
-        inferred = {"verification": deepcopy(verification), "field_evidence": {}}
+        inferred = {**deepcopy(verification), "field_evidence": {}}
         apply_location_rules(inferred, citation["quote"], [citation["evidence_id"]])
-        place = inferred["verification"]["location"]["verified_location"]
+        place = inferred["location"]["verified_location"]
         if place:
             location["verified_location"] = place
             extra["field_evidence"]["verification.location.verified_location"] = [citation["evidence_id"]]
-    apply_location_rules(extra, "", [])
+    apply_location_rules(rule_extra, "", [])
     clean_visual_location_candidates(verification)
     _geocode(extra, store, errors)
     apply_motivation_rules(verification, None)
@@ -462,7 +473,7 @@ def analyze_component(component, store, runtime, errors, media_reference=None):
         "source": verification["source"].get("source_mismatch"),
         "date": verification["date"].get("date_mismatch_type"),
         "location": verification["location"].get("location_mismatch_type"),
-        "motivation": verification["motivation"].get("motivation_mismatch_type"),
+        "motivation": verification["motivation"].get("context_mismatch_type"),
     }
     for pillar, mismatch in mismatches.items():
         status = assessments[pillar]["status"]

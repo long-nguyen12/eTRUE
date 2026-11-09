@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from utils.files import now
+from utils.files import now, write_json
 
 from .assessment import analyze_component, predict_verdict
 from .evidence import EvidenceStore
@@ -32,7 +32,10 @@ Markdown or explanation.
 
 
 def validate_payload(payload, base_dir=None):
-    clean = {**payload, "claim": payload["claim"].strip()}
+    claim = payload.get("claim")
+    if not isinstance(claim, str) or not claim.strip():
+        raise ValueError("claim must be a non-empty string")
+    clean = {**payload, "claim": claim.strip()}
     metadata = payload.get("metadata", {})
     if metadata is None:
         metadata = {}
@@ -132,7 +135,15 @@ def verify_claim(
     work_dir: Path,
     model_cache: Path,
     runtime: QwenRuntime | None = None,
+    evidence: dict | None = None,
+    save_evidence: Path | None = None,
 ) -> dict:
+    """Verify one request.
+
+    ``save_evidence`` writes a snapshot of the normalized claim, media analysis and
+    retrieved evidence. Passing such a snapshot as ``evidence`` skips normalization,
+    media, vision and retrieval, so only the pillar and verdict agents run.
+    """
     payload = validate_payload(payload)
     work_dir = Path(work_dir).resolve()
     result = {
@@ -159,66 +170,100 @@ def verify_claim(
             runtime = QwenRuntime(Path(model_cache))
         runtime.last_evidence_ids = []
         runtime.load_text()
-        stage = "normalize"
-        normalized, components = _normalize_claim(runtime, payload["claim"])
-        result.update(normalized_claim=normalized, claim_components=components)
-        stage = "media"
-        if (
-            payload.get("keyframes")
-            or payload.get("video_path")
-            or payload.get("post_url")
-        ):
-            media = prepare_media(payload, work_dir)
+        if evidence is not None:
+            stage = "evidence"
+            if evidence.get("claim") != payload["claim"]:
+                raise ValueError("Evidence snapshot belongs to a different claim")
+            normalized = evidence["normalized_claim"]
+            components = evidence["claim_components"]
+            result.update(
+                normalized_claim=normalized,
+                claim_components=components,
+                media=evidence["media"],
+                evidence_model=evidence.get("model"),
+            )
+            media = {**evidence["media"], "analysis": evidence["media_analysis"]}
+            store.restore(evidence["evidence"])
+            errors.extend(evidence["errors"])
         else:
-            media = {
-                "frames": [],
-                "video_path": None,
-                "frame_timestamps": [],
-                "errors": [],
+            result["evidence_model"] = runtime.model_name
+            stage = "normalize"
+            normalized, components = _normalize_claim(runtime, payload["claim"])
+            result.update(normalized_claim=normalized, claim_components=components)
+            stage = "media"
+            if (
+                payload.get("keyframes")
+                or payload.get("video_path")
+                or payload.get("post_url")
+            ):
+                media = prepare_media(payload, work_dir)
+            else:
+                media = {
+                    "frames": [],
+                    "video_path": None,
+                    "frame_timestamps": [],
+                    "errors": [],
+                }
+            errors.extend(media["errors"])
+            result["media"] = {
+                "frames": [str(p) for p in media["frames"]],
+                "video_path": media["video_path"],
+                "frame_timestamps": media["frame_timestamps"],
             }
-        errors.extend(media["errors"])
-        result["media"] = {
-            "frames": [str(p) for p in media["frames"]],
-            "video_path": media["video_path"],
-            "frame_timestamps": media["frame_timestamps"],
-        }
-        try:
-            media["analysis"] = runtime.analyze_frames(media["frames"])
-            if media["frames"]:
-                observation = json.dumps(
+            try:
+                media["analysis"] = runtime.analyze_frames(media["frames"])
+                if media["frames"]:
+                    observation = json.dumps(
+                        {
+                            k: v
+                            for k, v in media["analysis"].items()
+                            if k not in {"model", "frames", "status"}
+                        },
+                        ensure_ascii=False,
+                    )
+                    store.add(
+                        "keyframe_analysis",
+                        str(media["frames"][0]),
+                        observation,
+                        method="qwen_vision",
+                        verified=False,
+                        frames=[str(p) for p in media["frames"]],
+                        frame_timestamps=media["frame_timestamps"],
+                    )
+            except Exception as error:
+                errors.append({"stage": "vision", "message": str(error)[:500]})
+                media["analysis"] = {}
+            for kind, observation in (
+                ("supplied_metadata", payload["metadata"]),
+                ("supplied_transcript", payload.get("transcript")),
+            ):
+                if observation:
+                    store.add(
+                        kind,
+                        "input:" + kind,
+                        json.dumps(observation, ensure_ascii=False),
+                        method="user_input",
+                        verified=False,
+                    )
+            stage = "retrieval"
+            collect_evidence(payload, components, media, store, errors)
+            if save_evidence is not None:
+                # Everything the pillar and verdict agents consume, so another model or
+                # budget can later judge exactly the same evidence.
+                write_json(
+                    save_evidence,
                     {
-                        k: v
-                        for k, v in media["analysis"].items()
-                        if k not in {"model", "frames", "status"}
+                        "claim": payload["claim"],
+                        "model": runtime.model_name,
+                        "created_at": now(),
+                        "normalized_claim": normalized,
+                        "claim_components": components,
+                        "media": result["media"],
+                        "media_analysis": media["analysis"],
+                        "evidence": store.items,
+                        "errors": errors,
                     },
-                    ensure_ascii=False,
                 )
-                store.add(
-                    "keyframe_analysis",
-                    str(media["frames"][0]),
-                    observation,
-                    method="qwen_vision",
-                    verified=False,
-                    frames=[str(p) for p in media["frames"]],
-                    frame_timestamps=media["frame_timestamps"],
-                )
-        except Exception as error:
-            errors.append({"stage": "vision", "message": str(error)[:500]})
-            media["analysis"] = {}
-        for kind, observation in (
-            ("supplied_metadata", payload["metadata"]),
-            ("supplied_transcript", payload.get("transcript")),
-        ):
-            if observation:
-                store.add(
-                    kind,
-                    "input:" + kind,
-                    json.dumps(observation, ensure_ascii=False),
-                    method="user_input",
-                    verified=False,
-                )
-        stage = "retrieval"
-        collect_evidence(payload, components, media, store, errors)
         stage = "model"
         runtime.load_text()
         stage = "pillars"

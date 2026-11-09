@@ -26,7 +26,7 @@ ENUMS = {
     "location": {"location_mismatch_type": LOCATION_MISMATCHES},
     "motivation": {
         "original_context_category": CONTEXT_CATEGORIES,
-        "motivation_mismatch_type": MOTIVATION_MISMATCHES,
+        "context_mismatch_type": MOTIVATION_MISMATCHES,
     },
 }
 
@@ -253,6 +253,6 @@ PILLAR_PROMPTS = {
         "- Reframing requires documented change, not merely topic overlap or political disagreement.\n"
         "- Satire or entertainment categories require evidence of that original context.\n"
         "- Old news presented as current requires an independently established older date and current-event framing here.\n"
-        "- Set motivation_mismatch_type using the allowed values."
+        "- Set context_mismatch_type using the allowed values."
     ),
 }

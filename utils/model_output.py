@@ -2,6 +2,7 @@
 import ast
 import gc
 import json
+import sys
 
 
 def escape_json_control_characters(text):
@@ -80,14 +81,18 @@ def enum_value(value, allowed):
     return normalized if normalized in allowed else None
 
 
-def release_models(*objects):
-    for value in objects:
-        del value
-    gc.collect()
-    try:
-        import torch
+def device_and_dtype():
+    """Use FP16 on CUDA and FP32 on CPU, as every stage model did before."""
+    import torch
 
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except ImportError:
-        pass
+    if torch.cuda.is_available():
+        return "cuda", torch.float16
+    return "cpu", torch.float32
+
+
+def free_model_memory():
+    """Collect released models; callers must drop their own references first."""
+    gc.collect()
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available():
+        torch.cuda.empty_cache()

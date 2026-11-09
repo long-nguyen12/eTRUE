@@ -18,7 +18,7 @@ def readable_result(extra):
             "video_date": video.get("video_date"),
             "video_transcript": video.get("video_transcript"),
         },
-        "verification": project_verification(extra["verification"]),
+        **project_verification(extra),
     }
     if extra.get("rating") is not None:
         result["rating"] = extra["rating"]

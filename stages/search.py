@@ -1,24 +1,17 @@
-
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 
 from pillars.provenance import apply_search_provenance
-from stages.search_clients import (
-    brave_results,
-    ddgs_results,
-    google_image_matches,
-    select_keyframes,
-)
-from stages.search_metadata import (
-    candidate_page_metadata,
-    public_http_url,
-)
+from stages.runner import each_record, run_records
+from stages.search_clients import brave_results, ddgs_results, google_image_matches, select_keyframes
 from stages.web import wayback_earliest
 from utils.evidence import add_evidence, remove_evidence_type
 from utils.errors import optional_result
-from utils.files import now, read_json, trim, write_json
-from utils.records import frame_paths, sidecar_path
+from utils.files import now, trim
+from utils.http import thread_session
+from utils.json_ld import fetch_page_metadata, public_http_url
+from utils.records import frame_paths
 
 
 def quoted_phrase(value):
@@ -30,28 +23,18 @@ def quoted_phrase(value):
 def build_query_specs(record, extra):
     data = record["data"]
     video = data.get("video_information") or {}
-    verification = extra["verification"]
     values = [
-        (
-            "transcript",
-            extra["normalized_video_information"].get("video_transcript"),
-        ),
-        (
-            "caption",
-            verification["motivation"].get("original_caption")
-            or video.get("video_headline"),
-        ),
+        ("transcript", extra["normalized_video_information"].get("video_transcript")),
+        ("caption", extra["motivation"].get("original_caption") or video.get("video_headline")),
         ("claim", data.get("claim")),
     ]
 
-    source = verification.get("source") or {}
+    source = extra.get("source") or {}
     accounts = [source.get("uploader_name"), source.get("original_source_name")]
     accounts += [
         handle
         for evidence in extra.get("evidence") or []
-        for handle in re.findall(
-            r"@[A-Za-z0-9_.]+", str(evidence.get("observation") or "")
-        )
+        for handle in re.findall(r"@[A-Za-z0-9_.]+", str(evidence.get("observation") or ""))
     ]
 
     queries = [
@@ -59,131 +42,92 @@ def build_query_specs(record, extra):
         for query_type, value in values
     ]
     queries += [
-        {
-            "query": '"' + str(account).strip().replace('"', "") + '"',
-            "query_type": "account",
-        }
+        {"query": '"' + str(account).strip().replace('"', "") + '"', "query_type": "account"}
         for account in accounts
         if account
     ]
-    unique = []
+    unique, seen = [], set()
     for item in queries:
         query = item["query"]
-        if query and query.casefold() not in {
-            existing["query"].casefold() for existing in unique
-        }:
+        if query and query.casefold() not in seen:
+            seen.add(query.casefold())
             unique.append(item)
     return unique[:5]
 
 
-def enrich_candidates(session, candidates, errors):
-    import requests
-
-    user_agent = session.headers.get("User-Agent", "eTRUE-research-dataset/1.0")
+def enrich_candidates(candidates, errors):
+    """Add page metadata and the earliest Wayback snapshot to each candidate."""
 
     def enrich_one(item):
-        thread_session = requests.Session()
-        thread_session.headers["User-Agent"] = user_agent
+        session = thread_session()
         metadata = optional_result(
             errors,
             item["url"] + " metadata",
-            lambda: candidate_page_metadata(thread_session, item["url"]),
+            lambda: fetch_page_metadata(session, item["url"], include_article_text=True),
         )
         if metadata:
             item.update(metadata)
-        archive_target = (
-            item.get("canonical_url") or item.get("final_url") or item["url"]
-        )
+        archive_target = item.get("canonical_url") or item.get("final_url") or item["url"]
         if not public_http_url(archive_target):
             return
         archive = optional_result(
-            errors,
-            item["url"] + " Wayback",
-            lambda t=archive_target: wayback_earliest(t, thread_session),
+            errors, item["url"] + " Wayback", lambda: wayback_earliest(archive_target, session)
         )
         if archive:
             item["archive_first_seen"] = archive["date"]
             item["archive_url"] = archive["snapshot_url"]
 
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        list(ex.map(enrich_one, candidates))
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        list(executor.map(enrich_one, candidates))
 
 
-def enrich_image_pages(session, image_search):
-    enrich_candidates(
-        session,
-        image_search.get("pages") or [],
-        image_search.setdefault("errors", []),
-    )
-    return image_search
-
-
-def enrich_text_results(session, result, maximum=5):
-    enrich_candidates(
-        session,
-        (result.get("results") or [])[:maximum],
-        result["errors"],
-    )
-    return result
-
-
-def search_record(record, extra, source, session, brave_key, vision_key):
+def search_record(record, extra, source, brave_key, vision_key):
+    provider = "Brave Search" if brave_key else "DDGS"
     result = {
         "status": "ok",
         "retrieved_at": now(),
         "results": [],
         "errors": [],
+        "search_provider": provider,
     }
-    result["search_provider"] = "Brave Search" if brave_key else "DDGS"
-    seen = set()
-    query_specs = build_query_specs(record, extra)
 
     def fetch_query(query_spec):
-        import requests as _requests
         query = query_spec["query"]
-        thread_session = _requests.Session()
-        thread_session.headers["User-Agent"] = "eTRUE-research-dataset/1.0"
         errors = []
         items = optional_result(
             errors,
-            result["search_provider"] + " " + query,
-            lambda: brave_results(thread_session, brave_key, query)
-            if brave_key
-            else ddgs_results(query),
+            provider + " " + query,
+            lambda: brave_results(thread_session(), brave_key, query) if brave_key else ddgs_results(query),
         )
         return query_spec, items, errors
 
-    with ThreadPoolExecutor(max_workers=len(query_specs) or 1) as ex:
-        fetched = list(ex.map(fetch_query, query_specs))
+    query_specs = build_query_specs(record, extra)
+    with ThreadPoolExecutor(max_workers=len(query_specs) or 1) as executor:
+        fetched = list(executor.map(fetch_query, query_specs))
 
+    seen = set()
     for query_spec, items, errors in fetched:
         result["errors"].extend(errors)
         for item in items or []:
             if item["url"] not in seen:
                 seen.add(item["url"])
-                item["query_type"] = query_spec["query_type"]
-                result["results"].append(item)
-    if session is not None:
-        enrich_text_results(session, result)
+                result["results"].append({**item, "query_type": query_spec["query_type"]})
+    enrich_candidates(result["results"][:5], result["errors"])
+
     frames = frame_paths(source, record)
     if vision_key and frames:
-        selected_frames = select_keyframes(frames)
         image_search = optional_result(
             result["errors"],
             "Google Vision",
             lambda: google_image_matches(
-                session,
-                vision_key,
-                selected_frames,
-                source=source,
+                thread_session(), vision_key, select_keyframes(frames), source=source
             ),
         )
         if image_search is not None:
-            result["image_search"] = enrich_image_pages(session, image_search)
+            enrich_candidates(image_search.get("pages") or [], image_search.setdefault("errors", []))
+            result["image_search"] = image_search
     elif not vision_key:
-        result["image_search_status"] = (
-            "skipped: GOOGLE_CLOUD_VISION_API_KEY is not set"
-        )
+        result["image_search_status"] = "skipped: GOOGLE_CLOUD_VISION_API_KEY is not set"
     else:
         result["image_search_status"] = "skipped: no keyframes"
     return result
@@ -257,32 +201,30 @@ def add_search_evidence(extra, result):
     return evidence_by_url
 
 
-def run(records, source, output):
-    import requests
+def search_one(record, extra, source, brave_key, vision_key):
+    result = search_record(record, extra, source, brave_key, vision_key)
+    if result.get("status") == "ok":
+        evidence_by_url = add_search_evidence(extra, result)
+        apply_search_provenance(
+            extra,
+            result.get("image_search") or {},
+            evidence_by_url,
+            result.get("results") or [],
+        )
+    extra.setdefault("stage_results", {})["search"] = result
+
+
+def run(records, source, output, *, workers=4, resume=False):
     from dotenv import load_dotenv
 
     load_dotenv()
     brave_key = os.environ.get("BRAVE_SEARCH_API_KEY")
     vision_key = os.environ.get("GOOGLE_CLOUD_VISION_API_KEY")
-    session = requests.Session()
-    session.headers["User-Agent"] = "eTRUE-research-dataset/1.0"
-
-    for number, record in enumerate(records, 1):
-        sidecar_file = sidecar_path(output, record["claim_id"])
-        extra = read_json(sidecar_file)
-        result = search_record(
-            record, extra, source, session, brave_key, vision_key
-        )
-
-        if result.get("status") == "ok":
-            evidence_by_url = add_search_evidence(extra, result)
-            apply_search_provenance(
-                extra,
-                result.get("image_search") or {},
-                evidence_by_url,
-                result.get("results") or [],
-            )
-        extra.setdefault("automation", {})["search"] = result
-        write_json(sidecar_file, extra)
-        if number % 10 == 0:
-            print("search", number, "/", len(records), flush=True)
+    return run_records(
+        "search",
+        records,
+        output,
+        each_record(lambda record, extra: search_one(record, extra, source, brave_key, vision_key)),
+        workers=workers,
+        resume=resume,
+    )

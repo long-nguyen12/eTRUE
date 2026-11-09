@@ -1,13 +1,15 @@
-
+import logging
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import torch
+
 from stages import MODELS
+from stages.runner import each_record, run_records
 from utils.evidence import add_evidence
-from utils.files import now, read_json, trim, write_json
-from utils.records import sidecar_path
-from utils.utils import normalize_social_url
+from utils.files import now, trim
+from utils.social_url import normalize_social_url
+
+log = logging.getLogger("etrue")
 
 MAX_AUDIO_BYTES = 512 * 1024 * 1024
 MAX_TRANSCRIPT_CHARACTERS = 200000
@@ -74,32 +76,33 @@ def _download_audio(url, directory):
     return audio
 
 
-def _transcribe_audio(audio_path, model_cache):
-    from faster_whisper import WhisperModel
+def whisper_settings():
+    """Model and device for Faster Whisper; ETRUE_WHISPER_MODEL/ETRUE_WHISPER_DEVICE override them."""
+    import torch
 
-    model_name = MODELS["transcript"]
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu").type
+    model_name = os.environ.get("ETRUE_WHISPER_MODEL") or MODELS["transcript"]
+    device = os.environ.get("ETRUE_WHISPER_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
     if device not in {"cpu", "cuda"}:
         raise RuntimeError("ETRUE_WHISPER_DEVICE must be either cpu or cuda.")
-    compute_type = "float16" if device == "cuda" else "int8"
-    cache = Path(model_cache) / "whisper"
-    cache.mkdir(parents=True, exist_ok=True)
+    return model_name, device
+
+
+def _transcribe_audio(audio_path, model_cache=None):
+    from faster_whisper import WhisperModel
+
+    model_name, device = whisper_settings()
+    download_root = None
+    if model_cache:
+        download_root = Path(model_cache) / "whisper"
+        download_root.mkdir(parents=True, exist_ok=True)
     model = WhisperModel(
         model_name,
         device=device,
-        compute_type=compute_type,
-        download_root=str(cache),
+        compute_type="float16" if device == "cuda" else "int8",
+        download_root=str(download_root) if download_root else None,
     )
-    segments, info = model.transcribe(
-        str(audio_path),
-        beam_size=5,
-        vad_filter=True,
-    )
-    texts = []
-    for segment in segments:
-        text = str(segment.text or "").strip()
-        if text:
-            texts.append(text)
+    segments, info = model.transcribe(str(audio_path), beam_size=5, vad_filter=True)
+    texts = [text for text in (str(segment.text or "").strip() for segment in segments) if text]
     return {
         "text": " ".join(texts),
         "model": model_name,
@@ -110,56 +113,63 @@ def _transcribe_audio(audio_path, model_cache):
     }
 
 
-def run(records, output, model_cache):
-    for number, record in enumerate(records, 1):
-        sidecar_file = sidecar_path(output, record["claim_id"])
-        sidecar = read_json(sidecar_file)
-        video = sidecar["normalized_video_information"]
-        existing_transcript = str(video.get("video_transcript") or "").strip()
-        if existing_transcript:
-            _set_record_transcript(record, existing_transcript)
-            continue
+def transcribe_record(record, sidecar, model_cache=None):
+    video = sidecar["normalized_video_information"]
+    results = sidecar.setdefault("stage_results", {})
+    existing_transcript = str(video.get("video_transcript") or "").strip()
+    if existing_transcript:
+        _set_record_transcript(record, existing_transcript)
+        results["asr"] = {"status": "skipped", "reason": "transcript already available"}
+        return
 
-        url = _video_url(record)
-        if not url:
-            raise RuntimeError("The record does not contain a video URL to transcribe.")
-        with TemporaryDirectory(prefix=f"etrue-{record['claim_id']}-") as temporary:
-            audio_path = _download_audio(url, temporary)
-            transcription = _transcribe_audio(audio_path, model_cache)
+    url = _video_url(record)
+    if not url:
+        results["asr"] = {"status": "skipped", "reason": "no video URL"}
+        return
+    with TemporaryDirectory(prefix=f"etrue-{record['claim_id']}-") as temporary:
+        audio_path = _download_audio(url, temporary)
+        transcription = _transcribe_audio(audio_path, model_cache)
 
-        transcript = str(transcription.get("text") or "").strip()
-        if not transcript:
-            raise RuntimeError("Whisper did not detect speech in the video audio.")
-        if len(transcript) > MAX_TRANSCRIPT_CHARACTERS:
-            raise RuntimeError(
-                "The generated transcript exceeds the supported 200,000 characters."
-            )
+    transcript = str(transcription.get("text") or "").strip()
+    summary = {
+        "generated_at": now(),
+        "model": transcription.get("model"),
+        "language": transcription.get("language"),
+        "language_probability": transcription.get("language_probability"),
+        "duration": transcription.get("duration"),
+        "segment_count": transcription.get("segment_count"),
+    }
+    # Silent or music-only videos are normal; they simply have no transcript.
+    if not transcript:
+        results["asr"] = {"status": "no_speech", **summary}
+        return
+    if len(transcript) > MAX_TRANSCRIPT_CHARACTERS:
+        raise RuntimeError("The generated transcript exceeds the supported 200,000 characters.")
 
-        video["video_transcript"] = transcript
-        video["transcript_status"] = "generated"
-        evidence_id = add_evidence(
-            sidecar,
-            "asr_transcript",
-            url,
-            trim(transcript, 2000),
-            fields=(
-                "normalized_video_information.video_transcript",
-                "normalized_video_information.transcript_status",
-            ),
-            model=transcription.get("model"),
-            language=transcription.get("language"),
-            language_probability=transcription.get("language_probability"),
-        )
-        sidecar.setdefault("automation", {})["asr"] = {
-            "status": "ok",
-            "generated_at": now(),
-            "model": transcription.get("model"),
-            "language": transcription.get("language"),
-            "language_probability": transcription.get("language_probability"),
-            "duration": transcription.get("duration"),
-            "segment_count": transcription.get("segment_count"),
-            "evidence_id": evidence_id,
-        }
-        _set_record_transcript(record, transcript)
-        write_json(sidecar_file, sidecar)
-        print("transcript", number, "/", len(records), flush=True)
+    video["video_transcript"] = transcript
+    video["transcript_status"] = "generated"
+    evidence_id = add_evidence(
+        sidecar,
+        "asr_transcript",
+        url,
+        trim(transcript, 2000),
+        fields=(
+            "normalized_video_information.video_transcript",
+            "normalized_video_information.transcript_status",
+        ),
+        model=transcription.get("model"),
+        language=transcription.get("language"),
+        language_probability=transcription.get("language_probability"),
+    )
+    results["asr"] = {"status": "ok", **summary, "evidence_id": evidence_id}
+    _set_record_transcript(record, transcript)
+
+
+def run(records, output, model_cache=None, *, resume=False):
+    return run_records(
+        "transcript",
+        records,
+        output,
+        each_record(lambda record, sidecar: transcribe_record(record, sidecar, model_cache)),
+        resume=resume,
+    )

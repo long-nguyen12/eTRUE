@@ -28,7 +28,7 @@ TEXT_OUTPUT_FIELDS = {
     "verified_location",
     "location_mismatch_type",
     "original_context_category",
-    "motivation_mismatch_type",
+    "context_mismatch_type",
 }
 
 TEXT_FIELD_MAP = {
@@ -48,7 +48,7 @@ TEXT_FIELD_MAP = {
     "location_mismatch_type": ("location", "location_mismatch_type"),
     "claimed_framing": ("motivation", "claimed_framing"),
     "original_context_category": ("motivation", "original_context_category"),
-    "motivation_mismatch_type": ("motivation", "motivation_mismatch_type"),
+    "context_mismatch_type": ("motivation", "context_mismatch_type"),
 }
 
 TEXT_ENUM_FIELDS = {
@@ -58,7 +58,7 @@ TEXT_ENUM_FIELDS = {
     "date_mismatch_type": DATE_MISMATCHES,
     "location_mismatch_type": LOCATION_MISMATCHES,
     "original_context_category": CONTEXT_CATEGORIES,
-    "motivation_mismatch_type": MOTIVATION_MISMATCHES,
+    "context_mismatch_type": MOTIVATION_MISMATCHES,
 }
 
 TEXT_BOOLEAN_FIELDS = {"provenance_mismatch", "source_is_uploader", "source_mismatch"}
@@ -74,7 +74,7 @@ TEXT_RESET_FIELDS = (
     ("location", "verified_location"),
     ("location", "location_mismatch_type"),
     ("motivation", "original_context_category"),
-    ("motivation", "motivation_mismatch_type"),
+    ("motivation", "context_mismatch_type"),
 )
 
 
@@ -96,7 +96,7 @@ def field_has_evidence_type(extra, field, evidence_types):
 
 
 def field_evidence_ids(extra, key, pillar, value):
-    field = "verification." + pillar + "." + TEXT_FIELD_MAP[key][1]
+    field = pillar + "." + TEXT_FIELD_MAP[key][1]
     existing = list((extra.get("field_evidence") or {}).get(field) or [])
     allowed = PILLAR_EVIDENCE_TYPES[pillar]
     candidates = [
@@ -133,7 +133,6 @@ def copy_grounded_text_fields(
     protected_source,
     protected_context,
 ):
-    verification = extra["verification"]
 
     for key, (pillar, field) in TEXT_FIELD_MAP.items():
         value = analysis.get(key)
@@ -142,7 +141,7 @@ def copy_grounded_text_fields(
             continue
         if (
             key == "provenance_status"
-            and verification["provenance"].get("provenance_status")
+            and extra["provenance"].get("provenance_status")
             == "earlier version found"
         ):
             continue
@@ -157,7 +156,7 @@ def copy_grounded_text_fields(
 
         if key == "previous_context_summary" and not previous_context_is_useful(
             value,
-            verification["motivation"].get("claimed_framing"),
+            extra["motivation"].get("claimed_framing"),
             grounding_text,
         ):
             value = None
@@ -178,30 +177,29 @@ def copy_grounded_text_fields(
             value = None
 
         if value is not None:
-            verification[pillar][field] = value
+            extra[pillar][field] = value
             add_field_evidence(
                 extra,
-                "verification." + pillar + "." + field,
+                pillar + "." + field,
                 field_evidence_ids(extra, key, pillar, value),
             )
 
 
 def apply_text_analysis(extra, analysis, grounding_text="", event_grounding_text=""):
-    verification = extra["verification"]
     protected_status = (
-        verification["provenance"].get("provenance_status")
+        extra["provenance"].get("provenance_status")
         == "earlier version found"
     )
     protected_context = protected_status and bool(
-        verification["provenance"].get("previous_context_summary")
+        extra["provenance"].get("previous_context_summary")
     )
-    source_name = verification["source"].get("original_source_name")
+    source_name = extra["source"].get("original_source_name")
     known_source = get_known_source(source_name)
     official_source = source_name if known_source and source_name == known_source["name"] else None
     protected_source = source_name
     if not official_source and not field_has_evidence_type(
         extra,
-        "verification.source.original_source_name",
+        "source.original_source_name",
         {"provenance_image_candidate", "provenance_search_candidate"},
     ):
         protected_source = None
@@ -220,50 +218,49 @@ def apply_text_analysis(extra, analysis, grounding_text="", event_grounding_text
         protected_source,
         pillar_evidence_ids(extra, "source"),
     )
-    apply_provenance_rules(verification)
-    apply_date_rules(verification)
+    apply_provenance_rules(extra)
+    apply_date_rules(extra)
     apply_location_rules(
         extra,
         event_grounding_text,
         pillar_evidence_ids(extra, "location"),
     )
-    apply_motivation_rules(verification, official_source)
-    clean_visual_location_candidates(verification)
+    apply_motivation_rules(extra, official_source)
+    clean_visual_location_candidates(extra)
 
 
 def reset_text_analysis(extra):
-    verification = extra["verification"]
     links = extra.setdefault("field_evidence", {})
     for pillar, field in TEXT_RESET_FIELDS:
-        verification[pillar][field] = None
-        links.pop("verification." + pillar + "." + field, None)
+        extra[pillar][field] = None
+        links.pop(pillar + "." + field, None)
     protected_status = (
-        verification["provenance"].get("provenance_status")
+        extra["provenance"].get("provenance_status")
         == "earlier version found"
     )
     if not protected_status:
-        verification["provenance"]["previous_context_summary"] = None
-        verification["provenance"]["provenance_status"] = "unknown"
-        links.pop("verification.provenance.previous_context_summary", None)
+        extra["provenance"]["previous_context_summary"] = None
+        extra["provenance"]["provenance_status"] = "unknown"
+        links.pop("provenance.previous_context_summary", None)
     platform = extra["normalized_video_information"].get("platform")
     official_source = get_platform_source(platform)
     protected_search_source = field_has_evidence_type(
         extra,
-        "verification.source.original_source_name",
+        "source.original_source_name",
         {"provenance_image_candidate", "provenance_search_candidate"},
     )
     if official_source:
-        verification["source"]["original_source_name"] = official_source["name"]
-        verification["source"]["source_type"] = official_source["source_type"]
-        verification["source"]["source_is_uploader"] = True
+        extra["source"]["original_source_name"] = official_source["name"]
+        extra["source"]["source_type"] = official_source["source_type"]
+        extra["source"]["source_is_uploader"] = True
     else:
         if not protected_search_source:
-            verification["source"]["original_source_name"] = None
-            links.pop("verification.source.original_source_name", None)
-        verification["source"]["source_type"] = None
-        verification["source"]["source_is_uploader"] = None
-        links.pop("verification.source.source_type", None)
-        links.pop("verification.source.source_is_uploader", None)
-    vision = (extra.get("automation") or {}).get("vision") or {}
-    verification["location"]["candidate_locations"] = list(vision.get("candidate_locations") or [])
+            extra["source"]["original_source_name"] = None
+            links.pop("source.original_source_name", None)
+        extra["source"]["source_type"] = None
+        extra["source"]["source_is_uploader"] = None
+        links.pop("source.source_type", None)
+        links.pop("source.source_is_uploader", None)
+    vision = (extra.get("stage_results") or {}).get("vision") or {}
+    extra["location"]["candidate_locations"] = list(vision.get("candidate_locations") or [])
     extra.pop("rationales", None)

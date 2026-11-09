@@ -1,12 +1,13 @@
-
 import re
-import time
 import unicodedata
 from urllib.parse import quote
 
+from stages.runner import each_record, run_records
+from utils.cache import cached
 from utils.evidence import add_evidence, add_field_evidence, remove_evidence_type
-from utils.files import now, read_json, write_json
-from utils.records import sidecar_path
+from utils.http import request, thread_session
+
+NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 
 
 def normalized(value):
@@ -143,172 +144,148 @@ def classify_location_mismatch(claimed, verified, claimed_row=None, verified_row
     return "unknown"
 
 
-def geocode(query, session, context=()):
-    try:
-        response = session.get(
-            "https://nominatim.openstreetmap.org/search",
+def nominatim_rows(query, session):
+    """Nominatim candidates for ``query``; cached and limited to one request per second."""
+
+    def search():
+        response = request(
+            session,
+            "GET",
+            NOMINATIM_URL,
+            provider="nominatim",
             params={"q": query, "format": "jsonv2", "limit": 5, "addressdetails": 1},
             timeout=20,
         )
         response.raise_for_status()
-        rows = response.json()
+        return response.json()
+
+    return cached("nominatim", query, search)
+
+
+def geocode(query, session, context=()):
+    try:
+        rows = nominatim_rows(query, session)
         row, selection = select_geocode_candidate(query, rows, context)
-        result = {
-            "query": query,
-            "candidates": rows,
-            "result": row,
-            "selection": selection,
-        }
+        return {"query": query, "candidates": rows, "result": row, "selection": selection}
     except Exception as error:
-        result = {
-            "query": query,
-            "result": None,
-            "error": str(error),
-        }
-    if not result.get("error"):
-        time.sleep(1.1)
-    return result
+        return {"query": query, "result": None, "error": str(error)}
 
 
-def run(records, output):
-    import requests
+def _clear_verified(extra):
+    location = extra["location"]
+    location["verified_location"] = None
+    location["verified_coordinates"] = None
+    location["location_mismatch_type"] = None
+    remove_evidence_type(extra, "geocoder_result")
+    links = extra.get("field_evidence") or {}
+    for field in ("verified_location", "verified_coordinates", "location_mismatch_type"):
+        links.pop("location." + field, None)
 
-    session = requests.Session()
-    session.headers["User-Agent"] = "eTRUE-research-dataset/1.0"
 
-    for number, record in enumerate(records, 1):
-        sidecar_file = sidecar_path(output, record["claim_id"])
-        extra = read_json(sidecar_file)
-        location = extra["verification"]["location"]
-        claimed = location.get("claimed_location")
-        verified = location.get("verified_location")
+def geocode_record(extra, session):
+    location = extra["location"]
+    claimed = location.get("claimed_location")
+    verified = location.get("verified_location")
+    results_key = extra.setdefault("stage_results", {})
 
-        if not verified:
-            location["verified_coordinates"] = None
-            location["location_mismatch_type"] = None
-            remove_evidence_type(extra, "geocoder_result")
-            extra.setdefault("automation", {})["geocode"] = {
-                "status": "skipped",
-                "reason": "no verified location",
-            }
-            write_json(sidecar_file, extra)
-            continue
-
-        location_analysis = (extra.get("automation") or {}).get("location") or {}
-        contextual_candidates = [
-            candidate.get("name")
-            for candidate in location_analysis.get("candidates") or []
-            if candidate.get("name")
-            and candidate.get("event_support_groups", candidate.get("event_sources"))
-        ]
-        if not contextual_candidates:
-            contextual_candidates = [
-                value
-                for value in location.get("candidate_locations") or []
-                if isinstance(value, str)
-            ]
-        verified_context = [
-            value
-            for value in contextual_candidates
-            if not claimed
-            or normalized(claimed) == normalized(verified)
-            or normalized(value) != normalized(claimed)
-        ]
-        results = {"verified": geocode(verified, session, verified_context)}
-        if claimed:
-            results["claimed"] = (
-                results["verified"]
-                if normalized(claimed) == normalized(verified)
-                else geocode(
-                    claimed,
-                    session,
-                    [
-                        value
-                        for value in contextual_candidates
-                        if normalized(value) != normalized(verified)
-                    ],
-                )
-            )
-
-        verified_row = results["verified"].get("result")
-        if not verified_row:
-            selection = results["verified"].get("selection") or {}
-            rejected = selection.get("strategy") == "no_target_place_candidates"
-            if rejected:
-                location["verified_location"] = None
-                location["verified_coordinates"] = None
-                location["location_mismatch_type"] = None
-                remove_evidence_type(extra, "geocoder_result")
-                links = extra.get("field_evidence") or {}
-                for field in (
-                    "verified_location",
-                    "verified_coordinates",
-                    "location_mismatch_type",
-                ):
-                    links.pop("verification.location." + field, None)
-            extra.setdefault("automation", {})["geocode"] = {
-                "status": "rejected" if rejected else "error",
-                "reason": (
-                    "verified location is not a city, region, state, or country"
-                    if rejected
-                    else "no geocoder result for verified location"
-                ),
-                **results,
-            }
-            write_json(sidecar_file, extra)
-            continue
-
-        claimed_result = results.get("claimed") or {}
-        claimed_selection = claimed_result.get("selection") or {}
-        if claimed_selection.get("strategy") == "no_target_place_candidates":
-            location["claimed_location"] = None
-            (extra.get("field_evidence") or {}).pop(
-                "verification.location.claimed_location", None
-            )
-            claimed = None
-
+    if not verified:
+        location["verified_coordinates"] = None
+        location["location_mismatch_type"] = None
         remove_evidence_type(extra, "geocoder_result")
+        results_key["geocode"] = {"status": "skipped", "reason": "no verified location"}
+        return
 
-        evidence_ids = {}
-        queries = {"verified": verified, "claimed": claimed}
-        for role, result in results.items():
-            row = result.get("result")
-            if not row:
-                continue
-            fields = (
-                ("verification.location.verified_coordinates",) if role == "verified" else ()
+    location_analysis = results_key.get("location") or {}
+    contextual_candidates = [
+        candidate.get("name")
+        for candidate in location_analysis.get("candidates") or []
+        if candidate.get("name")
+        and candidate.get("event_support_groups", candidate.get("event_sources"))
+    ]
+    if not contextual_candidates:
+        contextual_candidates = [
+            value for value in location.get("candidate_locations") or [] if isinstance(value, str)
+        ]
+    same_place = bool(claimed) and normalized(claimed) == normalized(verified)
+    verified_context = [
+        value
+        for value in contextual_candidates
+        if not claimed or same_place or normalized(value) != normalized(claimed)
+    ]
+    results = {"verified": geocode(verified, session, verified_context)}
+    if claimed:
+        results["claimed"] = (
+            results["verified"]
+            if same_place
+            else geocode(
+                claimed,
+                session,
+                [value for value in contextual_candidates if normalized(value) != normalized(verified)],
             )
-            evidence_ids[role] = add_evidence(
-                extra,
-                "geocoder_result",
-                "https://nominatim.openstreetmap.org/ui/search.html?q=" + quote(queries[role]),
-                row.get("display_name"),
-                fields=fields,
-                role=role,
-                address=row.get("address"),
-                selection=result.get("selection"),
-            )
-
-        claimed_row = (results.get("claimed") or {}).get("result")
-        if verified_row.get("lat") is not None and verified_row.get("lon") is not None:
-            location["verified_coordinates"] = {
-                "latitude": float(verified_row["lat"]),
-                "longitude": float(verified_row["lon"]),
-            }
-        else:
-            location["verified_coordinates"] = None
-        mismatch = classify_location_mismatch(
-            claimed, verified, claimed_row, verified_row
         )
-        location["location_mismatch_type"] = mismatch
-        if mismatch:
-            add_field_evidence(
-                extra,
-                "verification.location.location_mismatch_type",
-                list(dict.fromkeys(evidence_ids.values())),
-            )
 
-        extra.setdefault("automation", {})["geocode"] = {"status": "ok", **results}
-        write_json(sidecar_file, extra)
-        if number % 10 == 0:
-            print("geocode", number, "/", len(records), flush=True)
+    verified_row = results["verified"].get("result")
+    if not verified_row:
+        rejected = (results["verified"].get("selection") or {}).get("strategy") == "no_target_place_candidates"
+        if rejected:
+            _clear_verified(extra)
+        results_key["geocode"] = {
+            "status": "rejected" if rejected else "error",
+            "reason": (
+                "verified location is not a city, region, state, or country"
+                if rejected
+                else "no geocoder result for verified location"
+            ),
+            **results,
+        }
+        return
+
+    # A claimed place below the administrative level (for example a square) stays
+    # in the annotation; it is only left out of the mismatch comparison.
+    notes = []
+    claimed_row = (results.get("claimed") or {}).get("result")
+    if claimed and not claimed_row:
+        notes.append("claimed location has no administrative geocoder match; mismatch not classified")
+
+    remove_evidence_type(extra, "geocoder_result")
+    evidence_ids = {}
+    queries = {"verified": verified, "claimed": claimed}
+    for role, result in results.items():
+        row = result.get("result")
+        if not row:
+            continue
+        evidence_ids[role] = add_evidence(
+            extra,
+            "geocoder_result",
+            "https://nominatim.openstreetmap.org/ui/search.html?q=" + quote(queries[role]),
+            row.get("display_name"),
+            fields=("location.verified_coordinates",) if role == "verified" else (),
+            role=role,
+            address=row.get("address"),
+            selection=result.get("selection"),
+        )
+
+    if verified_row.get("lat") is not None and verified_row.get("lon") is not None:
+        location["verified_coordinates"] = {
+            "latitude": float(verified_row["lat"]),
+            "longitude": float(verified_row["lon"]),
+        }
+    else:
+        location["verified_coordinates"] = None
+    mismatch = classify_location_mismatch(claimed, verified, claimed_row, verified_row)
+    location["location_mismatch_type"] = mismatch
+    if mismatch:
+        add_field_evidence(
+            extra, "location.location_mismatch_type", list(dict.fromkeys(evidence_ids.values()))
+        )
+    results_key["geocode"] = {"status": "ok", **results, **({"notes": notes} if notes else {})}
+
+
+def run(records, output, *, resume=False):
+    return run_records(
+        "geocode",
+        records,
+        output,
+        each_record(lambda record, extra: geocode_record(extra, thread_session())),
+        resume=resume,
+    )
