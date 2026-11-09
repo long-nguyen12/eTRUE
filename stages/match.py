@@ -1,4 +1,5 @@
 import logging
+import time
 
 from stages import MODELS
 from stages.clip import embed_keyframes
@@ -175,6 +176,7 @@ def apply_matches(extra, claim_id, matches, record_by_id, source):
 def run(records, source, output, threshold=0.95):
     import numpy as np
 
+    started = time.monotonic()
     clip_results = embed_keyframes(records, source)
     available, frames, names, hashes = [], {}, {}, {}
     for record in records:
@@ -206,5 +208,7 @@ def run(records, source, output, threshold=0.95):
         apply_matches(extra, claim_id, matches, record_by_id, source)
 
     return run_records(
-        "match", [record_by_id[claim_id] for claim_id in available], output, each_record(process_one)
+        "match", [record_by_id[claim_id] for claim_id in available], output, each_record(process_one),
+        # CLIP embedding and the similarity matrix are computed once for all records.
+        shared_seconds=time.monotonic() - started,
     )

@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 
 from stages import MODELS
 from stages.runner import pending_records, run_records
@@ -76,7 +77,12 @@ def generate_text_results(model, groundings):
                         provisional, ensure_ascii=False
                     )
             evidence_texts.append(evidence)
-        for index, result in enumerate(generate_job_results(model, job, evidence_texts)):
+        started = time.monotonic()
+        job_results = generate_job_results(model, job, evidence_texts)
+        # Each record's share of this batched job, so time can be attributed per pillar.
+        share = round((time.monotonic() - started) / len(groundings), 3)
+        for index, result in enumerate(job_results):
+            result["elapsed_seconds"] = share
             parts[index][job["name"]] = result
             if result["status"] == "ok":
                 analyses[index].update(result["analysis"])

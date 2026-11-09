@@ -1,10 +1,12 @@
 import argparse
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from utils.files import write_json
+from utils.files import now, write_json
 from utils.records import canonical_video_key, load_records, normalize_date, normalize_platform
 from utils.schema import empty_verification
+from utils.timing import log_run
 
 
 def make_sidecar(record, source):
@@ -188,10 +190,15 @@ def parse_args():
 
 def main():
     args = parse_args()
+    started_at, clock = now(), time.monotonic()
     report = build(
         args.source,
         args.output,
         args.reset_annotations,
+    )
+    log_run(
+        args.output, "build", started_at=started_at, wall_seconds=time.monotonic() - clock,
+        status="ok", records=report["samples"], reset_annotations=args.reset_annotations,
     )
     counts = report["split_counts"]
     print("Built {0} sidecars: {1} train_val, {2} test".format(

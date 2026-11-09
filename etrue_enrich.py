@@ -3,11 +3,14 @@
 import argparse
 import importlib
 import logging
+import time
 from pathlib import Path
 
 from stages import PIPELINE_STAGES
 from utils.cache import configure_cache
+from utils.files import now
 from utils.records import selected_records
+from utils.timing import log_run
 
 log = logging.getLogger("etrue")
 
@@ -28,7 +31,7 @@ def parse_args(argv=None):
         "--resume", action="store_true",
         help="Skip records whose stage result already succeeded and is not stale",
     )
-    parser.add_argument("--batch-size", type=int, default=4, help="Records per GPU batch (vision, text, factcheck)")
+    parser.add_argument("--batch-size", type=int, default=8, help="Records per GPU batch (vision, text, factcheck)")
     parser.add_argument("--workers", type=int, default=8, help="Parallel records for web; search uses half")
     parser.add_argument("--cache", type=Path, default=None, help="Network cache file (default: OUTPUT/cache/network.sqlite)")
     parser.add_argument("--no-cache", action="store_true", help="Always call network services")
@@ -74,7 +77,18 @@ def main(argv=None):
     last_qwen_stage = next((name for name in reversed(stage_names) if name in QWEN_STAGES), None)
     try:
         for stage in stage_names:
-            run_stage(stage, args, records)
+            started_at, clock, status = now(), time.monotonic(), "error"
+            try:
+                run_stage(stage, args, records)
+                status = "ok"
+            finally:
+                # Wall-clock of this invocation; per-record times are in the sidecars.
+                log_run(
+                    args.output, stage, started_at=started_at,
+                    wall_seconds=time.monotonic() - clock, status=status,
+                    records=len(records), resume=args.resume,
+                    batch_size=args.batch_size, workers=args.workers,
+                )
             if stage == last_qwen_stage:
                 from stages.qwen import release_qwen
 

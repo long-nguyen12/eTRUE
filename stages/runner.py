@@ -110,8 +110,13 @@ def _record_failure(stage, path, error):
     log.warning("%s failed for %s: %s", stage, path.stem, error)
 
 
-def _process(stage, process, batch, progress):
-    """Process ``batch``; on failure retry its records one by one."""
+def _process(stage, process, batch, progress, shared_seconds=0.0):
+    """Process ``batch``; on failure retry its records one by one.
+
+    Each record's stage result gets ``elapsed_seconds``: its share of the batch time
+    (GPU batches split evenly) plus its share of the stage's ``shared_seconds``.
+    """
+    started = time.monotonic()
     try:
         process([(record, extra) for record, _, extra in batch])
     except StageAborted:
@@ -124,9 +129,13 @@ def _process(stage, process, batch, progress):
             return
         log.warning("%s batch failed (%s); retrying records one by one", stage, error)
         for record, path, _ in batch:
-            _process(stage, process, [(record, path, read_json(path))], progress)
+            _process(stage, process, [(record, path, read_json(path))], progress, shared_seconds)
         return
+    elapsed = (time.monotonic() - started) / len(batch) + shared_seconds
     for _, path, extra in batch:
+        result = (extra.get("stage_results") or {}).get(result_key(stage))
+        if isinstance(result, dict):
+            result["elapsed_seconds"] = round(elapsed, 3)
         save_sidecar(stage, path, extra)
         progress.update(False)
 
@@ -146,28 +155,34 @@ def pending_records(stage, records, output, resume):
 
 
 def run_records(
-    stage, records, output, process, *, batch_size=1, workers=1, resume=False, pending=None
+    stage, records, output, process, *, batch_size=1, workers=1, resume=False, pending=None,
+    shared_seconds=0.0,
 ):
     """Run ``process(items)`` over sidecars, where items are (record, sidecar) pairs.
 
     ``process`` mutates the sidecars in place; the runner writes them. Use
     ``batch_size`` for GPU batching and ``workers`` for I/O-bound stages.
+    ``shared_seconds`` is work done once for all records before this loop (such as
+    CLIP embedding); it is split evenly into each record's ``elapsed_seconds``.
     """
     if pending is None:
         pending = pending_records(stage, records, output, resume)
     progress = _Progress(stage, len(pending))
+    share = shared_seconds / len(pending) if pending else 0.0
     batches = [pending[index : index + batch_size] for index in range(0, len(pending), batch_size)]
     if workers > 1:
         executor = ThreadPoolExecutor(max_workers=workers)
         try:
-            futures = [executor.submit(_process, stage, process, batch, progress) for batch in batches]
+            futures = [
+                executor.submit(_process, stage, process, batch, progress, share) for batch in batches
+            ]
             for future in futures:
                 future.result()
         finally:
             executor.shutdown(wait=True, cancel_futures=True)
     else:
         for batch in batches:
-            _process(stage, process, batch, progress)
+            _process(stage, process, batch, progress, share)
     return {"processed": progress.done, "failed": progress.failed}
 
 
