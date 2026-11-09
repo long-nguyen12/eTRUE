@@ -27,8 +27,7 @@ def percentage(count, total):
 
 
 def field_value(record, pillar, field):
-    verification = record.get("verification") or {}
-    return (verification.get(pillar) or {}).get(field)
+    return (record.get(pillar) or {}).get(field)
 
 
 def platform_group(platform):

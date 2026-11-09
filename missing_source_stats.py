@@ -37,8 +37,7 @@ def missing_source_stats(results_directory):
         with path.open("r", encoding="utf-8") as handle:
             result = json.load(handle)
 
-        verification = result.get("verification") or {}
-        source = verification.get("source") or {}
+        source = result.get("source") or {}
         if not isinstance(source, dict):
             source = {}
 
