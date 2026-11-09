@@ -1,28 +1,36 @@
-"""Check public video availability and metadata coverage for TRUE records."""
+"""Keep TRUE records whose online video yields usable uploader and caption metadata."""
 
 import argparse
-import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from utils.files import now, write_json
+from utils.cache import configure_cache
+from utils.files import now, read_json, write_json
+from utils.json_ld import public_http_url
 from utils.media_metadata import (
     CORE_METADATA_FIELDS,
+    extract_html,
     extract_media,
+    has_usable_metadata,
 )
 from utils.records import canonical_video_key, load_records, normalize_platform
-from utils.utils import normalize_social_url
+from utils.social_url import normalize_social_url
 from utils.ytdlp import cookie_file_from_env
-
 
 REASON_LABELS = {
     "missing_url": "Missing video URL",
     "invalid_url": "Invalid URL",
     "no_video_format": "No video stream exposed by yt-dlp",
+    "missing_metadata": "No usable metadata extracted",
+    "insufficient_metadata": "Missing uploader identity or meaningful title/description",
+    "yt_dlp_metadata_found": "Metadata extracted by yt-dlp",
+    "html_metadata_found": "Metadata extracted from HTML",
     "probe_failed": "yt-dlp could not read the URL",
     "all_equivalent_urls_failed": "All equivalent URLs failed",
     "probe_inconclusive": "Video availability is inconclusive",
     "all_equivalent_urls_inconclusive": "All equivalent URLs are inconclusive",
+    "html_extraction_failed": "HTML fallback could not extract metadata",
+    "transient_error": "Temporary network or rate-limit error; rerun to retry",
 }
 
 
@@ -36,8 +44,13 @@ def probe_video(url, session=None, cookie_file=None):
     finally:
         if owns_session:
             session.close()
+    return probe_result(extraction)
+
+
+def probe_result(extraction):
     return {
         **extraction["video"],
+        "has_video": extraction["has_video"],
         "metadata_status": extraction["metadata_status"],
         "metadata": extraction["metadata"],
         "metadata_field_sources": extraction["field_sources"],
@@ -51,11 +64,14 @@ def _metadata_count(result):
     return sum(bool(metadata.get(field)) for field in CORE_METADATA_FIELDS)
 
 
-def check_group(records, session=None, cookie_file=None):
+def check_group(records, session=None, cookie_file=None, checks_by_url=None):
     urls = list(
         dict.fromkeys(
             str(
-                (record["data"].get("video_information") or {}).get("video_url")
+                record.get(
+                    "video_url",
+                    (record["data"].get("video_information") or {}).get("video_url"),
+                )
                 or ""
             ).strip()
             for record in records
@@ -63,24 +79,44 @@ def check_group(records, session=None, cookie_file=None):
     )
     checks = []
     for url in urls:
-        result = probe_video(url, session, cookie_file)
+        result = (
+            checks_by_url[url]
+            if checks_by_url is not None
+            else probe_video(url, session, cookie_file)
+        )
+        if result["decision"] == "keep" and not has_usable_metadata(
+            result.get("metadata"), url
+        ):
+            result = {
+                **result,
+                "decision": "discard",
+                "reason": "insufficient_metadata",
+                "error": None,
+            }
         checks.append({"url": url or None, **result})
         if result["decision"] == "keep" and result["metadata_status"] == "complete":
             break
 
-    best = max(checks, key=_metadata_count)
-    kept = next((check for check in checks if check["decision"] == "keep"), None)
+    kept_checks = [check for check in checks if check["decision"] == "keep"]
+    best = max(kept_checks or checks, key=_metadata_count)
+    kept = best if kept_checks else None
     if kept:
         decision = "keep"
         reason = kept["reason"]
         successful_url = kept["url"]
     elif any(check["decision"] == "unknown" for check in checks):
         decision = "unknown"
-        reason = checks[0]["reason"] if len(checks) == 1 else "all_equivalent_urls_inconclusive"
+        reason = (
+            checks[0]["reason"]
+            if len(checks) == 1
+            else "all_equivalent_urls_inconclusive"
+        )
         successful_url = None
     else:
         decision = "discard"
-        reason = checks[0]["reason"] if len(checks) == 1 else "all_equivalent_urls_failed"
+        reason = (
+            checks[0]["reason"] if len(checks) == 1 else "all_equivalent_urls_failed"
+        )
         successful_url = None
 
     return {
@@ -140,11 +176,24 @@ def analyze(source, session=None, cookie_file=None):
     import requests
 
     records = load_records(source)
+    print(f"Input: {len(records)} records", flush=True)
     groups = defaultdict(list)
     for record in records:
         video = record["data"].get("video_information") or {}
-        video["video_url"] = normalize_social_url(video.get("video_url"))["url"]
-        key = canonical_video_key(video.get("video_url"), record["claim_id"])
+        try:
+            url = normalize_social_url(video.get("video_url"), resolve_redirects=False)[
+                "url"
+            ]
+            key = (
+                canonical_video_key(url, record["claim_id"])
+                if public_http_url(url)
+                else "claim:" + record["claim_id"]
+            )
+        except ValueError:
+            url = str(video.get("video_url") or "").strip()
+            key = "claim:" + record["claim_id"]
+        record["video_url"] = url
+        record["canonical_key"] = key
         groups[key].append(record)
 
     owns_session = session is None
@@ -152,14 +201,66 @@ def analyze(source, session=None, cookie_file=None):
     session.headers["User-Agent"] = "eTRUE-research-dataset/1.0"
     cookie_file = cookie_file if cookie_file is not None else cookie_file_from_env()
     group_results = {}
+    urls = list(dict.fromkeys(record["video_url"] for record in records))
+    valid_urls = [url for url in urls if public_http_url(url)]
+
+    def records_where(predicate):
+        """Count records whose group has at least one URL matching ``predicate``."""
+        return sum(
+            len(group)
+            for group in groups.values()
+            if any(predicate(record["video_url"]) for record in group)
+        )
+
+    def kept(url):
+        return extractions[url]["video"]["decision"] == "keep"
+
+    stage_counts = {"input": len(records), "url_exists": records_where(public_http_url)}
     try:
-        for number, (key, group) in enumerate(sorted(groups.items()), 1):
-            claim_ids = sorted(record["claim_id"] for record in group)
-            print(
-                f"Checking record {number}/{len(groups)}: {', '.join(claim_ids)}",
-                flush=True,
+        print(f"After URL check: {stage_counts['url_exists']} records remaining", flush=True)
+        extractions = {
+            url: extract_media(url, session, cookie_file, html_fallback=False)
+            for url in urls
+            if not public_http_url(url)
+        }
+        for number, url in enumerate(valid_urls, 1):
+            print(f"yt-dlp {number}/{len(valid_urls)}: {url}", flush=True)
+            extractions[url] = extract_media(
+                url, session, cookie_file, html_fallback=False
             )
-            result = check_group(group, session, cookie_file)
+
+        stage_counts["yt_dlp_success"] = records_where(
+            lambda url: extractions[url]["yt_dlp_success"]
+        )
+        stage_counts["video_exists"] = records_where(
+            lambda url: extractions[url]["has_video"]
+        )
+        stage_counts["yt_dlp_kept"] = records_where(kept)
+        stage_counts["html_fallback"] = (
+            stage_counts["url_exists"] - stage_counts["yt_dlp_kept"]
+        )
+        print(
+            f"After yt-dlp extraction: {stage_counts['yt_dlp_success']} records extracted, "
+            f"{stage_counts['video_exists']} with a video stream, "
+            f"{stage_counts['yt_dlp_kept']} with usable metadata; "
+            f"{stage_counts['html_fallback']} need HTML fallback",
+            flush=True,
+        )
+
+        fallback_urls = [url for url in valid_urls if not kept(url)]
+        for number, url in enumerate(fallback_urls, 1):
+            print(f"HTML fallback {number}/{len(fallback_urls)}: {url}", flush=True)
+            extract_html(extractions[url], session)
+        stage_counts["html_kept"] = records_where(kept) - stage_counts["yt_dlp_kept"]
+        print(
+            f"After HTML fallback: {stage_counts['html_kept']} more records with usable metadata",
+            flush=True,
+        )
+        checks_by_url = {url: probe_result(value) for url, value in extractions.items()}
+
+        for key, group in sorted(groups.items()):
+            claim_ids = sorted(record["claim_id"] for record in group)
+            result = check_group(group, session, cookie_file, checks_by_url)
             group_results[key] = {"claim_ids": claim_ids, **result}
             for check in result["checks"]:
                 if check["error"]:
@@ -175,21 +276,28 @@ def analyze(source, session=None, cookie_file=None):
     rows = []
     for record in records:
         video = record["data"].get("video_information") or {}
-        key = canonical_video_key(video.get("video_url"), record["claim_id"])
+        key = record["canonical_key"]
         result = group_results[key]
         rows.append(
             {
                 "claim_id": record["claim_id"],
-                "split": record["legacy_split"],
+                "split": record["split"],
                 "platform": normalize_platform(video.get("platform")),
-                "video_url": video.get("video_url"),
-                "canonical_key": key,
+                "video_url": record["video_url"] or None,
                 "decision": result["decision"],
                 "reason": result["reason"],
                 "metadata_status": result["metadata_status"],
-                "metadata": result["metadata"],
+                "metadata": {
+                    field: result["metadata"][field]
+                    for field in CORE_METADATA_FIELDS + ("webpage_url",)
+                    if field in result["metadata"]
+                },
                 "metadata_field_sources": result["metadata_field_sources"],
-                "missing_metadata_fields": result["missing_metadata_fields"],
+                "errors": [
+                    {"url": check["url"], **error}
+                    for check in result["checks"]
+                    for error in check["metadata_errors"]
+                ],
             }
         )
     rows.sort(key=lambda row: row["claim_id"])
@@ -197,6 +305,12 @@ def analyze(source, session=None, cookie_file=None):
     kept_ids = [row["claim_id"] for row in rows if row["decision"] == "keep"]
     discarded_ids = [row["claim_id"] for row in rows if row["decision"] == "discard"]
     unknown_ids = [row["claim_id"] for row in rows if row["decision"] == "unknown"]
+    stage_counts["metadata"] = len(kept_ids)
+    print(
+        f"After metadata check: {len(kept_ids)} kept, {len(discarded_ids)} discarded, "
+        f"{len(unknown_ids)} inconclusive (rerun to retry)",
+        flush=True,
+    )
     all_ids = {record["claim_id"] for record in records}
     assert len(rows) == len(kept_ids) + len(discarded_ids) + len(unknown_ids)
     assert set(kept_ids).isdisjoint(discarded_ids)
@@ -212,7 +326,9 @@ def analyze(source, session=None, cookie_file=None):
         "discarded_records": len(discarded_ids),
         "unknown_records": len(unknown_ids),
         "kept_percentage": round(100 * len(kept_ids) / total, 2) if total else 0,
-        "discarded_percentage": round(100 * len(discarded_ids) / total, 2) if total else 0,
+        "discarded_percentage": (
+            round(100 * len(discarded_ids) / total, 2) if total else 0
+        ),
         "unknown_percentage": round(100 * len(unknown_ids) / total, 2) if total else 0,
     }
     metadata_summary = {
@@ -228,17 +344,25 @@ def analyze(source, session=None, cookie_file=None):
         {
             "generated_at": now(),
             "summary": summary,
+            "stage_counts": stage_counts,
             "metadata_summary": metadata_summary,
             "discard_reasons": dict(
-                sorted(Counter(row["reason"] for row in rows if row["decision"] == "discard").items())
+                sorted(
+                    Counter(
+                        row["reason"] for row in rows if row["decision"] == "discard"
+                    ).items()
+                )
             ),
             "unknown_reasons": dict(
-                sorted(Counter(row["reason"] for row in rows if row["decision"] == "unknown").items())
+                sorted(
+                    Counter(
+                        row["reason"] for row in rows if row["decision"] == "unknown"
+                    ).items()
+                )
             ),
             "by_platform": breakdown(rows, "platform"),
             "by_split": breakdown(rows, "split"),
             "metadata_by_platform": metadata_breakdown(rows, "platform"),
-            "groups": group_results,
             "records": rows,
         },
         kept_ids,
@@ -255,15 +379,18 @@ def render_report(result):
     summary = result["summary"]
     metadata = result["metadata_summary"]
     lines = [
-        "# Internet video and metadata extraction report",
+        "# TRUE discard pipeline report",
         "",
         f"- Total records: **{summary['total_records']}**",
-        f"- Video available: **{summary['kept_records']}** ({summary['kept_percentage']:.2f}%)",
-        f"- Video unavailable: **{summary['discarded_records']}** ({summary['discarded_percentage']:.2f}%)",
+        f"- Kept (metadata extracted): **{summary['kept_records']}** ({summary['kept_percentage']:.2f}%)",
+        f"- Discarded: **{summary['discarded_records']}** ({summary['discarded_percentage']:.2f}%)",
         f"- Video inconclusive: **{summary['unknown_records']}** ({summary['unknown_percentage']:.2f}%)",
         f"- Metadata complete: **{metadata['complete']}**",
         f"- Metadata partial: **{metadata['partial']}**",
         f"- Metadata missing: **{metadata['missing']}**",
+        "",
+        "Kept records require an uploader name or profile and a meaningful title or description. "
+        "Filenames, video IDs, placeholder text, and a date alone do not qualify.",
         "",
         "## Metadata field coverage",
         "",
@@ -274,7 +401,7 @@ def render_report(result):
         lines.append(f"| {markdown_cell(field)} | {count} |")
 
     for title, reasons in (
-        ("Unavailable reasons", result["discard_reasons"]),
+        ("Discard reasons", result["discard_reasons"]),
         ("Inconclusive reasons", result["unknown_reasons"]),
     ):
         lines.extend(
@@ -288,7 +415,9 @@ def render_report(result):
         )
         if reasons:
             for reason, count in reasons.items():
-                lines.append(f"| {REASON_LABELS.get(reason, reason)} (`{reason}`) | {count} |")
+                lines.append(
+                    f"| {REASON_LABELS.get(reason, reason)} (`{reason}`) | {count} |"
+                )
         else:
             lines.append("| None | 0 |")
 
@@ -310,13 +439,16 @@ def render_report(result):
             f"{fields['uploader_profile']} | {fields['upload_date']} |"
         )
 
-    for title, values in (("Platform", result["by_platform"]), ("Split", result["by_split"])):
+    for title, values in (
+        ("Platform", result["by_platform"]),
+        ("Split", result["by_split"]),
+    ):
         lines.extend(
             [
                 "",
-                f"## Video status by {title.lower()}",
+                f"## Filter decision by {title.lower()}",
                 "",
-                f"| {title} | Total | Available | Unavailable | Inconclusive |",
+                f"| {title} | Total | Kept | Discarded | Inconclusive |",
                 "| --- | ---: | ---: | ---: | ---: |",
             ]
         )
@@ -326,29 +458,50 @@ def render_report(result):
                 f"{counts['discarded']} | {counts['unknown']} |"
             )
 
-    for decision, title in (("discard", "Unavailable records"), ("unknown", "Inconclusive records")):
+    for decision, title in (
+        ("discard", "Discarded records"),
+        ("unknown", "Inconclusive records"),
+    ):
         lines.extend(
             [
                 "",
                 f"## {title}",
                 "",
-                "| Claim ID | Split | Platform | URL | Reason | Metadata |",
-                "| --- | --- | --- | --- | --- | --- |",
+                "| Claim ID | Split | Platform | URL | Reason | Metadata | Errors |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
             ]
         )
         for row in result["records"]:
             if row["decision"] == decision:
+                errors = "; ".join(
+                    f"{error['provider']}: {error['message'][:160]}"
+                    for error in row.get("errors") or []
+                )
                 lines.append(
                     f"| {markdown_cell(row['claim_id'])} | {markdown_cell(row['split'])} | "
                     f"{markdown_cell(row['platform'])} | {markdown_cell(row['video_url'])} | "
-                    f"{REASON_LABELS.get(row['reason'], row['reason'])} | {row['metadata_status']} |"
+                    f"{REASON_LABELS.get(row['reason'], row['reason'])} | {row['metadata_status']} | "
+                    f"{markdown_cell(errors)} |"
                 )
     return "\n".join(lines) + "\n"
 
 
-def write_outputs(output, result, kept_ids, discarded_ids, unknown_ids):
+def write_outputs(output, result, kept_ids, discarded_ids, unknown_ids, source=None):
     output.mkdir(parents=True, exist_ok=True)
+    result.setdefault("stage_counts", {})["store"] = len(kept_ids)
     write_json(output / "internet_extraction.json", result)
+    if source is not None:
+        kept_records = [
+            {
+                **read_json(source / row["split"] / (row["claim_id"] + ".json")),
+                "claim_id": row["claim_id"],
+                "split": row["split"],
+                "extracted_metadata": row["metadata"],
+            }
+            for row in result["records"]
+            if row["decision"] == "keep"
+        ]
+        write_json(output / "kept_records.json", kept_records)
     (output / "kept_ids.txt").write_text(
         "\n".join(kept_ids) + ("\n" if kept_ids else ""), encoding="utf-8"
     )
@@ -361,6 +514,10 @@ def write_outputs(output, result, kept_ids, discarded_ids, unknown_ids):
     (output / "internet_extraction_report.md").write_text(
         render_report(result), encoding="utf-8"
     )
+    print(
+        f"After store: {len(kept_ids)} records remaining (saved to {output})",
+        flush=True,
+    )
 
 
 def main():
@@ -369,20 +526,39 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path("data/TRUE_Dataset"))
     parser.add_argument("--output", type=Path, default=Path("data/eTRUE_filtered"))
+    parser.add_argument(
+        "--cache",
+        type=Path,
+        default=None,
+        help="Network cache file; a rerun reuses finished checks and retries only "
+        "transient failures (default: OUTPUT/cache/network.sqlite)",
+    )
+    parser.add_argument(
+        "--no-cache", action="store_true", help="Always call network services"
+    )
     args = parser.parse_args()
     load_dotenv()
 
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
-
-    result, kept_ids, discarded_ids, unknown_ids = analyze(args.source)
-    write_outputs(args.output, result, kept_ids, discarded_ids, unknown_ids)
+    configure_cache(
+        None if args.no_cache else args.cache or args.output / "cache" / "network.sqlite"
+    )
+    try:
+        result, kept_ids, discarded_ids, unknown_ids = analyze(args.source)
+        write_outputs(
+            args.output, result, kept_ids, discarded_ids, unknown_ids, args.source
+        )
+    finally:
+        configure_cache(None)
     summary = result["summary"]
     metadata = result["metadata_summary"]
     print(f"Checked: {summary['total_records']} records")
-    print(f"Video available: {summary['kept_records']} ({summary['kept_percentage']:.2f}%)")
-    print(f"Video unavailable: {summary['discarded_records']} ({summary['discarded_percentage']:.2f}%)")
-    print(f"Video inconclusive: {summary['unknown_records']} ({summary['unknown_percentage']:.2f}%)")
+    print(f"Kept: {summary['kept_records']} ({summary['kept_percentage']:.2f}%)")
+    print(
+        f"Discarded: {summary['discarded_records']} ({summary['discarded_percentage']:.2f}%)"
+    )
+    print(
+        f"Video inconclusive: {summary['unknown_records']} ({summary['unknown_percentage']:.2f}%)"
+    )
     print(
         "Metadata: "
         f"{metadata['complete']} complete, {metadata['partial']} partial, "
