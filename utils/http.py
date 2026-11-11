@@ -35,6 +35,8 @@ def _interval(variable, default_per_second):
 LIMITERS = {
     # Brave's free plan allows one query per second.
     "brave": RateLimiter(_interval("BRAVE_REQUESTS_PER_SECOND", 1)),
+    # Conservative default for Serper; raise it to match the plan's limit.
+    "serper": RateLimiter(_interval("SERPER_REQUESTS_PER_SECOND", 5)),
     # Nominatim's usage policy allows one request per second.
     "nominatim": RateLimiter(1.1),
     "wayback": RateLimiter(_interval("WAYBACK_REQUESTS_PER_SECOND", 4)),

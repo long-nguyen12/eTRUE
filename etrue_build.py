@@ -4,7 +4,13 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from utils.files import now, write_json
-from utils.records import canonical_video_key, load_records, normalize_date, normalize_platform
+from utils.records import (
+    canonical_video_key,
+    load_records,
+    normalize_date,
+    normalize_platform,
+    read_ids,
+)
 from utils.schema import empty_verification
 from utils.timing import log_run
 
@@ -157,8 +163,20 @@ def check_output(records, output, split_by_id):
         raise ValueError("; ".join(errors))
 
 
-def build(source, output, reset_annotations=False):
+def build(source, output, reset_annotations=False, ids_file=None):
+    """Write one sidecar per record; ``ids_file`` limits the dataset to the listed claim IDs."""
     records = load_records(source)
+    source_records = len(records)
+    if ids_file is not None:
+        wanted = read_ids(ids_file)
+        known = {record["claim_id"] for record in records}
+        unknown = [claim_id for claim_id in wanted if claim_id not in known]
+        if unknown:
+            raise ValueError(
+                f"{len(unknown)} IDs in {ids_file} are not in {source}, e.g. {unknown[:5]}"
+            )
+        wanted = set(wanted)
+        records = [record for record in records if record["claim_id"] in wanted]
     annotation_dir = output / "annotations"
     annotation_dir.mkdir(parents=True, exist_ok=True)
 
@@ -175,6 +193,11 @@ def build(source, output, reset_annotations=False):
 
     write_splits(output, split_by_id)
     report = make_report(records, split_by_id, group_by_id)
+    report["selection"] = {
+        "ids_file": str(ids_file) if ids_file is not None else None,
+        "source_records": source_records,
+        "selected_records": len(records),
+    }
     write_json(output / "build_report.json", report)
     check_output(records, output, split_by_id)
     return report
@@ -185,6 +208,11 @@ def parse_args():
     parser.add_argument("--source", type=Path, default=Path("data/TRUE_Dataset"))
     parser.add_argument("--output", type=Path, default=Path("data/eTRUE"))
     parser.add_argument("--reset-annotations", action="store_true")
+    parser.add_argument(
+        "--ids",
+        type=Path,
+        help="Only these claim IDs (one per line), e.g. data/eTRUE_filtered/kept_ids.txt",
+    )
     return parser.parse_args()
 
 
@@ -195,10 +223,12 @@ def main():
         args.source,
         args.output,
         args.reset_annotations,
+        args.ids,
     )
     log_run(
         args.output, "build", started_at=started_at, wall_seconds=time.monotonic() - clock,
         status="ok", records=report["samples"], reset_annotations=args.reset_annotations,
+        ids_file=str(args.ids) if args.ids else None,
     )
     counts = report["split_counts"]
     print("Built {0} sidecars: {1} train_val, {2} test".format(

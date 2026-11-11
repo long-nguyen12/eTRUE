@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import os
 import re
 from html import unescape
 
@@ -8,7 +9,11 @@ from utils.files import trim
 from utils.http import request
 from utils.records import evenly_spaced
 
+# Text-search queries per claim, for every stage and pipeline that searches.
+MAX_QUERIES = 3
+
 BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
+SERPER_URL = "https://google.serper.dev/search"
 GOOGLE_VISION_URL = "https://vision.googleapis.com/v1/images:annotate"
 
 
@@ -44,27 +49,49 @@ def _brave_results(session, api_key, query):
     return results
 
 
-def ddgs_results(query):
-    return cached("ddgs", query, lambda: _ddgs_results(query))
+def serper_results(session, api_key, query):
+    return cached("serper", query, lambda: _serper_results(session, api_key, query))
 
 
-def _ddgs_results(query):
-    from ddgs import DDGS
-
+def _serper_results(session, api_key, query):
+    response = request(
+        session,
+        "POST",
+        SERPER_URL,
+        provider="serper",
+        headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+        json={"q": query, "num": 5},
+        timeout=20,
+    )
+    response.raise_for_status()
     results = []
-    for rank, item in enumerate(DDGS(timeout=20).text(query, max_results=5), 1):
-        url = item.get("href") or item.get("url")
-        if url:
+    for rank, item in enumerate((response.json().get("organic") or [])[:5], 1):
+        if item.get("link"):
             results.append(
                 {
-                    "url": url,
+                    "url": item["link"],
                     "title": trim(item.get("title"), 300),
-                    "description": trim(item.get("body"), 500),
-                    "rank": rank,
+                    "description": trim(item.get("snippet"), 500),
+                    "rank": item.get("position") or rank,
                     "query": query,
                 }
             )
     return results
+
+
+def text_search():
+    """Return (provider name, search(session, query)) for the configured text-search API.
+
+    Serper (Google results) is used when SERPER_API_KEY is set, otherwise Brave Search.
+    Without either key this raises, so a run never proceeds without search evidence.
+    """
+    serper_key = os.environ.get("SERPER_API_KEY")
+    if serper_key:
+        return "Serper", lambda session, query: serper_results(session, serper_key, query)
+    brave_key = os.environ.get("BRAVE_SEARCH_API_KEY")
+    if brave_key:
+        return "Brave Search", lambda session, query: brave_results(session, brave_key, query)
+    raise RuntimeError("No text-search API key: set SERPER_API_KEY (or BRAVE_SEARCH_API_KEY)")
 
 
 def select_keyframes(frames, maximum=3):

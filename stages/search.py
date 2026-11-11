@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from pillars.provenance import apply_search_provenance
 from stages.runner import each_record, run_records
-from stages.search_clients import brave_results, ddgs_results, google_image_matches, select_keyframes
+from stages.search_clients import MAX_QUERIES, google_image_matches, select_keyframes, text_search
 from stages.web import wayback_earliest
 from utils.evidence import add_evidence, remove_evidence_type
 from utils.errors import optional_result
@@ -46,13 +46,14 @@ def build_query_specs(record, extra):
         for account in accounts
         if account
     ]
+    # Kept in priority order (transcript, caption, claim, then accounts) up to MAX_QUERIES.
     unique, seen = [], set()
     for item in queries:
         query = item["query"]
         if query and query.casefold() not in seen:
             seen.add(query.casefold())
             unique.append(item)
-    return unique[:5]
+    return unique[:MAX_QUERIES]
 
 
 def enrich_candidates(candidates, errors):
@@ -81,8 +82,9 @@ def enrich_candidates(candidates, errors):
         list(executor.map(enrich_one, candidates))
 
 
-def search_record(record, extra, source, brave_key, vision_key):
-    provider = "Brave Search" if brave_key else "DDGS"
+def search_record(record, extra, source, text_search_api, vision_key):
+    """``text_search_api`` is the (provider, search) pair returned by text_search()."""
+    provider, search = text_search_api
     result = {
         "status": "ok",
         "retrieved_at": now(),
@@ -97,13 +99,18 @@ def search_record(record, extra, source, brave_key, vision_key):
         items = optional_result(
             errors,
             provider + " " + query,
-            lambda: brave_results(thread_session(), brave_key, query) if brave_key else ddgs_results(query),
+            lambda: search(thread_session(), query),
         )
         return query_spec, items, errors
 
     query_specs = build_query_specs(record, extra)
     with ThreadPoolExecutor(max_workers=len(query_specs) or 1) as executor:
         fetched = list(executor.map(fetch_query, query_specs))
+
+    if fetched and all(items is None for _, items, _ in fetched):
+        # Every query failed: an "ok" status would let --resume skip this record forever.
+        result["status"] = "error"
+        result["error"] = "All %d search queries failed" % len(fetched)
 
     seen = set()
     for query_spec, items, errors in fetched:
@@ -201,8 +208,8 @@ def add_search_evidence(extra, result):
     return evidence_by_url
 
 
-def search_one(record, extra, source, brave_key, vision_key):
-    result = search_record(record, extra, source, brave_key, vision_key)
+def search_one(record, extra, source, text_search_api, vision_key):
+    result = search_record(record, extra, source, text_search_api, vision_key)
     if result.get("status") == "ok":
         evidence_by_url = add_search_evidence(extra, result)
         apply_search_provenance(
@@ -218,13 +225,14 @@ def run(records, source, output, *, workers=4, resume=False):
     from dotenv import load_dotenv
 
     load_dotenv()
-    brave_key = os.environ.get("BRAVE_SEARCH_API_KEY")
+    # Raises before any record is processed when no search API key is configured.
+    text_search_api = text_search()
     vision_key = os.environ.get("GOOGLE_CLOUD_VISION_API_KEY")
     return run_records(
         "search",
         records,
         output,
-        each_record(lambda record, extra: search_one(record, extra, source, brave_key, vision_key)),
+        each_record(lambda record, extra: search_one(record, extra, source, text_search_api, vision_key)),
         workers=workers,
         resume=resume,
     )

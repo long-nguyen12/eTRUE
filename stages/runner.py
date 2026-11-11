@@ -119,7 +119,8 @@ def _process(stage, process, batch, progress, shared_seconds=0.0):
     started = time.monotonic()
     try:
         process([(record, extra) for record, _, extra in batch])
-    except StageAborted:
+    except (StageAborted, ImportError):
+        # A missing library is a setup error, not a per-record failure.
         raise
     except Exception as error:
         _free_cuda_cache()

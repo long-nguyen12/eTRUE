@@ -230,6 +230,8 @@ def verify_claim(
                         frames=[str(p) for p in media["frames"]],
                         frame_timestamps=media["frame_timestamps"],
                     )
+            except ImportError:
+                raise
             except Exception as error:
                 errors.append({"stage": "vision", "message": str(error)[:500]})
                 media["analysis"] = {}
@@ -284,6 +286,9 @@ def verify_claim(
             )
         )
         result["status"] = "partial" if errors else "ok"
+    except ImportError:
+        # A missing library stops the batch instead of failing every record.
+        raise
     except Exception as error:
         errors.append({"stage": stage, "message": str(error)[:500]})
         result["explanation"] = (

@@ -93,15 +93,16 @@ def load_records(source):
     return records
 
 
+def read_ids(path):
+    """Claim IDs listed one per line (e.g. data/eTRUE_filtered/kept_ids.txt), in file order."""
+    lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
+    return list(dict.fromkeys(line.strip() for line in lines if line.strip()))
+
+
 def selected_records(source, ids_value, limit):
     records = load_records(source)
     if ids_value != "all":
-        ids_path = Path(ids_value)
-        wanted = {
-            line.strip()
-            for line in ids_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        }
+        wanted = set(read_ids(ids_value))
         records = [record for record in records if record["claim_id"] in wanted]
     if limit:
         records = records[:limit]

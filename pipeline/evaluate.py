@@ -160,9 +160,13 @@ def main(argv=None):
     parser.add_argument("runs", nargs="+", type=Path, help="Run output directories (with results/)")
     parser.add_argument("--dataset", type=Path, default=Path("data/TRUE_Dataset/test"))
     parser.add_argument("--output", type=Path, help="Also write the comparison to this JSON file")
+    parser.add_argument(
+        "--ids", type=Path, help="Score only these test claim IDs, e.g. data/eTRUE_filtered/kept_ids.txt"
+    )
     args = parser.parse_args(argv)
 
-    claim_ids = list_test_ids(args.dataset)
+    claim_ids = list_test_ids(args.dataset, ids_file=args.ids)
+    selection = {"ids_file": str(args.ids) if args.ids else None}
     gold, unmapped = gold_labels(args.dataset, claim_ids)
     labelled = [claim_id for claim_id in claim_ids if claim_id in gold]
     runs = []
@@ -171,7 +175,7 @@ def main(argv=None):
         info = run_info(run_dir, results)
         evaluation = evaluate(results, gold, labelled)
         write_json(Path(run_dir) / "evaluation.json", {
-            **info, "unmapped_ratings": dict(unmapped), **evaluation,
+            **info, **selection, "unmapped_ratings": dict(unmapped), **evaluation,
         })
         runs.append((info, results, evaluation))
     _print_table(
@@ -194,6 +198,7 @@ def main(argv=None):
     if args.output:
         write_json(args.output, {
             "dataset": str(args.dataset),
+            **selection,
             "unmapped_ratings": dict(unmapped),
             "runs": [{**info, **evaluation} for info, _, evaluation in runs],
             "comparison": comparison,

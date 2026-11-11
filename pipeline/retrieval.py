@@ -9,10 +9,10 @@ import requests
 from bs4 import BeautifulSoup
 
 from stages.search_clients import (
-    brave_results,
-    ddgs_results,
+    MAX_QUERIES,
     google_image_matches,
     select_keyframes,
+    text_search,
 )
 from stages.web import extract_uploader_from_url, wayback_earliest
 from utils.json_ld import _date_value, json_ld_nodes, public_http_url
@@ -181,6 +181,7 @@ def _clean(value, maximum=12000):
 def _error(errors, stage, error):
     message = _clean(error, 500)
     for name in (
+        "SERPER_API_KEY",
         "BRAVE_SEARCH_API_KEY",
         "GOOGLE_CLOUD_VISION_API_KEY",
         "YTDLP_COOKIE_FILE",
@@ -389,7 +390,8 @@ class _MetadataSession:
 def build_queries(payload, components, media):
     values = [
         item.get("text")
-        or " ".join(str(item.get(field) or "") for field in ("subject", "action"))
+        # strip(): two empty fields join to " ", which would hide the claim fallback below.
+        or " ".join(str(item.get(field) or "") for field in ("subject", "action")).strip()
         for item in components[:2]
     ]
     if not any(values):
@@ -406,12 +408,13 @@ def build_queries(payload, components, media):
         text = " ".join(_clean(value).replace('"', "").split()[:30])
         if text and text.casefold() not in {query.casefold() for query in queries}:
             queries.append(text)
-        if len(queries) == 4:
+        # MAX_QUERIES in total: the text queries plus one platform query below.
+        if len(queries) == MAX_QUERIES - 1:
             break
     basis = queries[0] if queries else _clean(payload["claim"], 300)
+    # One query covers YouTube and the social platforms, so the original post can still be found.
     return queries + [
-        basis + " site:youtube.com",
-        basis + " (site:x.com OR site:facebook.com OR site:tiktok.com)",
+        basis + " (site:youtube.com OR site:x.com OR site:facebook.com OR site:tiktok.com)",
     ]
 
 
@@ -420,7 +423,7 @@ def collect_evidence(payload, components, media, store, errors):
     from dotenv import load_dotenv
 
     load_dotenv()
-    brave_key = os.environ.get("BRAVE_SEARCH_API_KEY")
+    provider, search = text_search()
     vision_key = os.environ.get("GOOGLE_CLOUD_VISION_API_KEY")
     session = requests.Session()
     session.headers["User-Agent"] = "eTRUE-verification/1.0"
@@ -446,6 +449,8 @@ def collect_evidence(payload, components, media, store, errors):
         attempts[purpose] += 1
         try:
             page = inspect_page(session, url, require_body=False)
+        except ImportError:
+            raise
         except Exception as error:
             failed.add(key)
             print(f"Error inspecting page {url}: {error}", flush=True)
@@ -568,6 +573,8 @@ def collect_evidence(payload, components, media, store, errors):
                         "retrieval.metadata",
                         error.get("message", "Metadata retrieval failed"),
                     )
+            except ImportError:
+                raise
             except Exception as error:
                 _error(errors, "retrieval.metadata", error)
         if uploader_metadata:
@@ -584,11 +591,9 @@ def collect_evidence(payload, components, media, store, errors):
 
         for query in build_queries(payload, components, media):
             try:
-                results = (
-                    brave_results(session, brave_key, query)
-                    if brave_key
-                    else ddgs_results(query)
-                )
+                results = search(session, query)
+            except ImportError:
+                raise
             except Exception as error:
                 _error(errors, "retrieval.search", error)
                 continue
@@ -609,7 +614,7 @@ def collect_evidence(payload, components, media, store, errors):
                         "search_candidate",
                         page["source"],
                         observation,
-                        method="brave" if brave_key else "ddgs",
+                        method=provider.split()[0].lower(),  # "serper" or "brave"
                         verified=False,
                         query=query,
                         rank=item.get("rank"),
@@ -645,6 +650,8 @@ def collect_evidence(payload, components, media, store, errors):
                                 if public_http_url(url) and not is_factcheck_url(url)
                             ],
                         )
+            except ImportError:
+                raise
             except Exception as error:
                 _error(errors, "retrieval.image", error)
         elif not vision_key:
@@ -675,6 +682,8 @@ def collect_evidence(payload, components, media, store, errors):
                         archive=archive,
                         requested_url=url,
                     )
+            except ImportError:
+                raise
             except Exception as error:
                 _error(errors, "retrieval.archive", error)
     finally:

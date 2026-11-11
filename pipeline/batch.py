@@ -2,6 +2,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from stages.search_clients import text_search
 from utils.files import now, read_json, write_json
 
 from .dataset import list_test_ids, load_record
@@ -65,8 +66,11 @@ def run_true_test(
     model: str | None = None,
     resume: bool = False,
     evidence_dir: Path | None = None,
+    ids_file: Path | None = None,
 ) -> dict:
     """Verify the TRUE test split; each record's evidence is saved under output_dir/evidence.
+
+    ids_file keeps only the listed test records (e.g. data/eTRUE_filtered/kept_ids.txt).
 
     resume keeps ok/partial results written earlier by the same model and reruns the rest.
     evidence_dir reuses another run's evidence snapshots, so only the pillar and verdict
@@ -75,7 +79,12 @@ def run_true_test(
     dataset_root = Path(dataset_root).resolve()
     output_dir = Path(output_dir).resolve()
     evidence_dir = Path(evidence_dir).resolve() if evidence_dir else None
-    items = list_test_ids(dataset_root, limit)
+    if evidence_dir is None:
+        from dotenv import load_dotenv
+
+        load_dotenv()
+        text_search()  # stop before loading the model when no search API key is configured
+    items = list_test_ids(dataset_root, limit, ids_file)
     started = time.perf_counter()
     runtime = QwenRuntime(Path(model_cache), model)
     report = {
@@ -84,6 +93,7 @@ def run_true_test(
         "context_tokens": CONTEXT_TOKENS,
         "dtype": str(model_dtype()).removeprefix("torch."),
         "evidence_dir": str(evidence_dir) if evidence_dir else None,
+        "ids_file": str(ids_file) if ids_file else None,
         "processed_records": 0,
         "resumed_records": 0,
         "started_at": now(),

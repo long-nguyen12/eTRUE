@@ -49,6 +49,11 @@ def main(argv=None):
     parser.add_argument(
         "--no-cache", action="store_true", help="Always call network services"
     )
+    parser.add_argument(
+        "--ids",
+        type=Path,
+        help="Only these test claim IDs (one per line), e.g. data/eTRUE_filtered/kept_ids.txt",
+    )
     args = parser.parse_args(argv)
     configure_cache(
         None if args.no_cache else args.cache or args.output_dir / "cache" / "network.sqlite"
@@ -62,7 +67,10 @@ def main(argv=None):
             model=args.model,
             resume=args.resume,
             evidence_dir=args.reuse_evidence,
+            ids_file=args.ids,
         )
+    except ImportError:
+        raise
     except Exception as error:
         print(f"Error: {error}")
     finally:

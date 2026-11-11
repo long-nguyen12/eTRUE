@@ -83,6 +83,8 @@ def prepare_media(payload: dict, work_dir: Path) -> dict:
     else:
         try:
             video_path = _download_video(payload["post_url"], work_dir)
+        except ImportError:
+            raise
         except Exception as error:
             result["errors"].append({"stage": "media", "message": str(error)[:500]})
             return result

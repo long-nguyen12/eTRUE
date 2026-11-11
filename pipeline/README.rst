@@ -27,11 +27,14 @@ default cache is data/eTRUE/models; use --model-cache to select a server cache d
 Missing weights are downloaded through Transformers. The module does not load
 Whisper, even if the repository requirements installed faster-whisper.
 
-Set BRAVE_SEARCH_API_KEY and GOOGLE_CLOUD_VISION_API_KEY in the environment or
-the repository .env. Without a Brave key, text search uses DDGS. Without a
-Google Vision key, reverse-image retrieval is recorded as skipped and the run
-is partial. Configured provider failures are reported rather than silently
-switching providers. Social search uses web queries scoped to platform sites.
+Set SERPER_API_KEY (Google results through Serper) and GOOGLE_CLOUD_VISION_API_KEY
+in the environment or the repository .env. BRAVE_SEARCH_API_KEY is used for text
+search only when no Serper key is set; with neither key the run stops before
+loading the model. Without a Google Vision key, reverse-image retrieval is
+recorded as skipped and the run is partial. Configured provider failures are reported rather than silently
+switching providers. Each claim uses at most three search queries
+(stages.search_clients.MAX_QUERIES, shared with the enrichment search stage): two
+text queries and one query scoped to YouTube, X, Facebook and TikTok.
 
 CLI
 ---
@@ -50,8 +53,15 @@ directory is outputs/verification/true_test. The first command processes the
 full test split; --limit 5 selects the first five records for a smoke run.
 Use --dataset to select another test folder or a TRUE_Dataset root.
 
+--ids limits the run to the listed test IDs in test_set.txt order, for example the
+records kept by check_internet_records.py (369 of the 433 test records)::
+
+    python -m pipeline --model Qwen/Qwen3.5-4B --ids data/eTRUE_filtered/kept_ids.txt \
+        --output-dir outputs/verification/qwen4b_kept
+    python -m pipeline.evaluate outputs/verification/qwen4b_kept --ids data/eTRUE_filtered/kept_ids.txt
+
 --resume keeps ok/partial results that the same model already wrote and reruns
-error results and records not yet processed. Network calls (Brave/DDGS search,
+error results and records not yet processed. Network calls (Serper/Brave search,
 reverse-image search, Wayback, Nominatim, platform metadata) are cached in
 OUTPUT/cache/network.sqlite; pass the same --cache file to several runs to reuse
 search results, or --no-cache to disable it. Retrieved pages are fetched again.

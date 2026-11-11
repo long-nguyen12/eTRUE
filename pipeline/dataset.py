@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from utils.json_ld import public_http_url
-from utils.records import normalize_date, normalize_platform
+from utils.records import normalize_date, normalize_platform, read_ids
 
 from .pipeline import validate_payload
 
@@ -24,7 +24,8 @@ VIDEO_EXTENSIONS = {
 }
 
 
-def list_test_ids(dataset_root, limit=None):
+def list_test_ids(dataset_root, limit=None, ids_file=None):
+    """Test IDs in test_set.txt order; ``ids_file`` keeps only the listed IDs (e.g. kept_ids.txt)."""
     root = Path(dataset_root).resolve()
     file_set = root.parent / "test_set.txt"
     items = [
@@ -33,6 +34,10 @@ def list_test_ids(dataset_root, limit=None):
         if line.strip()
     ]
     print(f"Found {len(items)} test records in {file_set}", flush=True)
+    if ids_file is not None:
+        wanted = set(read_ids(ids_file))
+        items = [claim_id for claim_id in items if claim_id in wanted]
+        print(f"Keeping {len(items)} test records listed in {ids_file}", flush=True)
     return items if limit is None else items[:limit]
 
 

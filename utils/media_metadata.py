@@ -105,6 +105,8 @@ def extract_html(result, session):
             result["video"] = {"decision": "keep", "reason": "html_metadata_found", "error": None}
         else:
             result["video"] = {"decision": "discard", "reason": "insufficient_metadata", "error": None}
+    except ImportError:
+        raise
     except Exception as error:
         message = re.sub(r"\s+", " ", str(error)).strip()[:500]
         result["errors"].append({"provider": "html", "message": message})
@@ -177,6 +179,9 @@ def _extract_media(url, session, cookie_file=None, *, html_fallback=True):
                 result["video"] = {"decision": "unknown", "reason": reason, "error": None}
             else:
                 result["video"] = {"decision": "unknown", "reason": "no_video_format", "error": None}
+        except ImportError:
+            # Without yt-dlp every URL would silently fall back to HTML.
+            raise
         except Exception as error:
             message = re.sub(r"\s+", " ", str(error)).strip()[:500]
             result["errors"].append({"provider": "yt_dlp", "message": message})

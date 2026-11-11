@@ -1,6 +1,10 @@
 from datetime import datetime
 import re
+import threading
+import time
 from urllib.parse import urlsplit
+
+import requests
 
 from pillars.source import get_platform_source
 from stages.runner import each_record, run_records
@@ -16,27 +20,72 @@ from utils.social_url import normalize_social_url
 from utils.ytdlp import cookie_file_from_env
 
 
+class WaybackUnavailable(RuntimeError):
+    """Wayback is skipped while too many consecutive calls have failed."""
+
+
+class _CircuitBreaker:
+    """Stop calling a failing service instead of waiting on retries for every record.
+
+    A failed Wayback call costs ~17 s of retries and backoff, or ~95 s on timeouts.
+    After ``limit`` consecutive failures, calls fail immediately for ``cooldown``
+    seconds; the first call after that probes the service again.
+    """
+
+    def __init__(self, limit, cooldown):
+        self.limit, self.cooldown = limit, cooldown
+        self.failures = 0
+        self.open_until = 0.0
+        self.lock = threading.Lock()
+
+    def check(self):
+        with self.lock:
+            if time.monotonic() < self.open_until:
+                raise WaybackUnavailable(
+                    f"Wayback skipped after {self.failures} consecutive failed calls; rerun the stage later"
+                )
+
+    def record(self, success):
+        with self.lock:
+            if success:
+                self.failures, self.open_until = 0, 0.0
+                return
+            self.failures += 1
+            if self.failures >= self.limit:
+                self.open_until = time.monotonic() + self.cooldown
+
+
+WAYBACK_BREAKER = _CircuitBreaker(limit=10, cooldown=300)
+
+
 def wayback_earliest(url, session):
     url = normalize_social_url(url)["url"]
     return cached("wayback", url, lambda: _wayback_earliest(url, session))
 
 
 def _wayback_earliest(url, session):
-    response = request(
-        session,
-        "GET",
-        "https://web.archive.org/cdx/search/cdx",
-        provider="wayback",
-        params={
-            "url": url,
-            "output": "json",
-            "fl": "timestamp,original,statuscode",
-            "filter": "statuscode:200",
-            "limit": 1,
-            "from": 1990,
-        },
-        timeout=20,
-    )
+    WAYBACK_BREAKER.check()
+    try:
+        response = request(
+            session,
+            "GET",
+            "https://web.archive.org/cdx/search/cdx",
+            provider="wayback",
+            params={
+                "url": url,
+                "output": "json",
+                "fl": "timestamp,original,statuscode",
+                "filter": "statuscode:200",
+                "limit": 1,
+                "from": 1990,
+            },
+            timeout=20,
+        )
+    except (requests.ConnectionError, requests.Timeout):
+        WAYBACK_BREAKER.record(False)
+        raise
+    # Rate limits and server errors (after request()'s retries) mean the service is failing.
+    WAYBACK_BREAKER.record(response.status_code != 429 and response.status_code < 500)
     response.raise_for_status()
     rows = response.json()
     if len(rows) < 2:
@@ -173,6 +222,9 @@ def enrich_record(record, extra, cookie_file):
         for message in archive_errors
     )
     result = {
+        # A failed or skipped Wayback lookup leaves earliest_online_date unknown, so
+        # "partial" lets --resume retry the record once Wayback is reachable.
+        "status": "partial" if archive_errors else "ok",
         "retrieved_at": retrieved_at,
         "url": extraction["url"],
         "metadata": extraction["metadata"],

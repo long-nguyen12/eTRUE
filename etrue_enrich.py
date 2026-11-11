@@ -39,6 +39,25 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def dataset_records(args):
+    """Source records of the dataset in OUTPUT, i.e. those etrue_build.py wrote a sidecar for."""
+    records = selected_records(args.source, args.ids, None)
+    annotations = args.output / "annotations"
+    present = {path.stem for path in annotations.glob("*.json")}
+    if not present:
+        raise FileNotFoundError(f"No sidecars in {annotations}; run etrue_build.py first")
+    missing = [record["claim_id"] for record in records if record["claim_id"] not in present]
+    if missing and args.ids != "all":
+        raise FileNotFoundError(
+            f"{len(missing)} IDs from {args.ids} have no sidecar in {annotations}, e.g. {missing[:5]}"
+        )
+    if missing:
+        # A dataset built with etrue_build.py --ids holds only part of the source.
+        log.info("%d source records are not part of the dataset in %s", len(missing), args.output)
+        records = [record for record in records if record["claim_id"] in present]
+    return records[: args.limit] if args.limit else records
+
+
 def run_stage(stage, args, records):
     log.info("starting %s for %d records", stage, len(records))
     module = importlib.import_module("stages." + stage)
@@ -72,7 +91,7 @@ def main(argv=None):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     configure_cache(None if args.no_cache else args.cache or args.output / "cache" / "network.sqlite")
 
-    records = selected_records(args.source, args.ids, args.limit)
+    records = dataset_records(args)
     stage_names = PIPELINE_STAGES if args.stage == "all" else (args.stage,)
     last_qwen_stage = next((name for name in reversed(stage_names) if name in QWEN_STAGES), None)
     try:
