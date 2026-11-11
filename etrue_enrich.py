@@ -65,7 +65,7 @@ def run_stage(stage, args, records):
     if stage == "bootstrap":
         return module.run(records, args.source, args.output, args.force, **resume)
     if stage == "match":
-        return module.run(records, args.source, args.output, args.clip_threshold)
+        return module.run(records, args.source, args.output, args.clip_threshold, **resume)
     if stage == "vision":
         return module.run(records, args.source, args.output, batch_size=args.batch_size, **resume)
     if stage in {"text", "factcheck"}:

@@ -3,10 +3,10 @@ import time
 
 from stages import MODELS
 from stages.clip import embed_keyframes
-from stages.runner import each_record, run_records
+from stages.runner import each_record, pending_records, run_records
 from utils.evidence import add_evidence, add_field_evidence, remove_evidence_type
 from utils.files import trim
-from utils.records import normalize_date
+from utils.records import frame_paths, normalize_date
 
 log = logging.getLogger("etrue")
 
@@ -173,10 +173,21 @@ def apply_matches(extra, claim_id, matches, record_by_id, source):
     extra.setdefault("stage_results", {})["local_visual_matching"] = {"match_count": len(matches)}
 
 
-def run(records, source, output, threshold=0.95):
+def run(records, source, output, threshold=0.95, *, resume=False):
     import numpy as np
 
+    pending = None
+    if resume:
+        # Only records with keyframes ever get a match result, so only they can be pending.
+        with_frames = [record for record in records if frame_paths(source, record)]
+        pending = pending_records("match", with_frames, output, resume)
+        if not pending:
+            # Rewriting finished results would also mark every later stage stale.
+            log.info("match: all records with keyframes are already matched; CLIP is not run")
+            return {"processed": 0, "failed": 0}
+
     started = time.monotonic()
+    # Every record is embedded even on resume: pending records are compared against all others.
     clip_results = embed_keyframes(records, source)
     available, frames, names, hashes = [], {}, {}, {}
     for record in records:
@@ -207,8 +218,11 @@ def run(records, source, output, threshold=0.95):
         )
         apply_matches(extra, claim_id, matches, record_by_id, source)
 
+    if pending is not None:
+        pending = [item for item in pending if item[0]["claim_id"] in position]
     return run_records(
         "match", [record_by_id[claim_id] for claim_id in available], output, each_record(process_one),
+        pending=pending,
         # CLIP embedding and the similarity matrix are computed once for all records.
         shared_seconds=time.monotonic() - started,
     )
