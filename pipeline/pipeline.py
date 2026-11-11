@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+from utils.errors import StopRun
 from utils.files import now, write_json
 
 from .assessment import analyze_component, predict_verdict
@@ -286,8 +287,9 @@ def verify_claim(
             )
         )
         result["status"] = "partial" if errors else "ok"
-    except ImportError:
-        # A missing library stops the batch instead of failing every record.
+    except (ImportError, StopRun):
+        # A missing library or an exhausted API key stops the batch instead of failing
+        # every record; --resume reruns the records left without a result.
         raise
     except Exception as error:
         errors.append({"stage": stage, "message": str(error)[:500]})

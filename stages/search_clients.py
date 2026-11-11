@@ -5,6 +5,7 @@ import re
 from html import unescape
 
 from utils.cache import cached
+from utils.errors import StopRun
 from utils.files import trim
 from utils.http import request
 from utils.records import evenly_spaced
@@ -15,6 +16,32 @@ MAX_QUERIES = 3
 BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
 SERPER_URL = "https://google.serper.dev/search"
 GOOGLE_VISION_URL = "https://vision.googleapis.com/v1/images:annotate"
+
+
+class SearchQuotaExceeded(StopRun):
+    """The search API rejected the key: its credits ran out or it is invalid."""
+
+
+def check_api_key(provider, variable, response):
+    """Stop the run when the key is rejected or out of credits, instead of failing every query.
+
+    Serper answers 403 "Unauthorized." for a bad key and 400 "Not enough credits" once the
+    quota is used up; a 400 for any other reason stays an ordinary per-query error.
+    """
+    if response.status_code not in (400, 401, 402, 403):
+        return
+    try:
+        message = str((response.json() or {}).get("message") or "")
+    except ValueError:
+        message = ""
+    message = message or (getattr(response, "text", "") or "")[:200]
+    exhausted = response.status_code == 400 and re.search(r"credit|quota", message, re.I)
+    if response.status_code in (401, 402, 403) or exhausted:
+        raise SearchQuotaExceeded(
+            f"{provider} rejected the API key (HTTP {response.status_code}: {message.strip()}). "
+            f"Its credits are used up or it is invalid: put a new key in {variable} (.env) "
+            "and continue with --resume."
+        )
 
 
 def brave_results(session, api_key, query):
@@ -31,6 +58,7 @@ def _brave_results(session, api_key, query):
         params={"q": query, "count": 5},
         timeout=20,
     )
+    check_api_key("Brave Search", "BRAVE_SEARCH_API_KEY", response)
     response.raise_for_status()
     results = []
     for rank, item in enumerate(
@@ -63,6 +91,7 @@ def _serper_results(session, api_key, query):
         json={"q": query, "num": 5},
         timeout=20,
     )
+    check_api_key("Serper", "SERPER_API_KEY", response)
     response.raise_for_status()
     results = []
     for rank, item in enumerate((response.json().get("organic") or [])[:5], 1):

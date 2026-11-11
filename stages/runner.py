@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from stages import PIPELINE_STAGES
+from utils.errors import StopRun
 from utils.files import now, read_json, write_json
 from utils.records import sidecar_path
 
@@ -119,8 +120,9 @@ def _process(stage, process, batch, progress, shared_seconds=0.0):
     started = time.monotonic()
     try:
         process([(record, extra) for record, _, extra in batch])
-    except (StageAborted, ImportError):
-        # A missing library is a setup error, not a per-record failure.
+    except (StageAborted, ImportError, StopRun):
+        # A missing library or an unusable API key is a setup error, not a per-record
+        # failure; the record is left unchanged so --resume processes it again.
         raise
     except Exception as error:
         _free_cuda_cache()

@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 
 from utils.cache import configure_cache
+from utils.errors import StopRun
 
 from .batch import run_true_test
 
@@ -69,7 +70,7 @@ def main(argv=None):
             evidence_dir=args.reuse_evidence,
             ids_file=args.ids,
         )
-    except ImportError:
+    except (ImportError, StopRun):
         raise
     except Exception as error:
         print(f"Error: {error}")

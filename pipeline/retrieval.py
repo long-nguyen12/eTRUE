@@ -15,6 +15,7 @@ from stages.search_clients import (
     text_search,
 )
 from stages.web import extract_uploader_from_url, wayback_earliest
+from utils.errors import StopRun
 from utils.json_ld import _date_value, json_ld_nodes, public_http_url
 from utils.media_metadata import CORE_METADATA_FIELDS, extract_media
 from utils.ytdlp import cookie_file_from_env
@@ -592,7 +593,7 @@ def collect_evidence(payload, components, media, store, errors):
         for query in build_queries(payload, components, media):
             try:
                 results = search(session, query)
-            except ImportError:
+            except (ImportError, StopRun):
                 raise
             except Exception as error:
                 _error(errors, "retrieval.search", error)
