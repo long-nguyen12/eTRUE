@@ -11,7 +11,7 @@ from utils.errors import optional_result
 from utils.files import now, trim
 from utils.http import thread_session
 from utils.json_ld import fetch_page_metadata, public_http_url
-from utils.records import frame_paths
+from utils.records import frame_paths, normalize_date
 
 
 def quoted_phrase(value):
@@ -57,7 +57,7 @@ def build_query_specs(record, extra):
 
 
 def enrich_candidates(candidates, errors):
-    """Add page metadata and the earliest Wayback snapshot to each candidate."""
+    """Add page metadata to each candidate, and the earliest Wayback snapshot when the page has no date."""
 
     def enrich_one(item):
         session = thread_session()
@@ -68,6 +68,10 @@ def enrich_candidates(candidates, errors):
         )
         if metadata:
             item.update(metadata)
+        # Wayback allows ~20 calls/minute: a page that states its own publication date
+        # needs no archive date (the candidate date is the earliest of the two).
+        if normalize_date(item.get("published_at")):
+            return
         archive_target = item.get("canonical_url") or item.get("final_url") or item["url"]
         if not public_http_url(archive_target):
             return

@@ -462,7 +462,9 @@ def collect_evidence(payload, components, media, store, errors):
         pages[key] = page
         source = page["source"]
         if page["body"]:
-            if source not in archive_urls:
+            # Wayback allows ~20 calls/minute: a page with its own publication date needs no
+            # archive date. The post URL is always looked up (inserted below).
+            if source not in archive_urls and not page.get("published_at"):
                 archive_urls.append(source)
             observation = page["body"]
             for label, field in (

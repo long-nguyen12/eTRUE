@@ -39,7 +39,8 @@ LIMITERS = {
     "serper": RateLimiter(_interval("SERPER_REQUESTS_PER_SECOND", 5)),
     # Nominatim's usage policy allows one request per second.
     "nominatim": RateLimiter(1.1),
-    "wayback": RateLimiter(_interval("WAYBACK_REQUESTS_PER_SECOND", 4)),
+    # archive.org answers 429 above ~24 requests/minute per IP (2026 limits): stay at 20/minute.
+    "wayback": RateLimiter(_interval("WAYBACK_REQUESTS_PER_SECOND", 20 / 60)),
 }
 
 _local = threading.local()
