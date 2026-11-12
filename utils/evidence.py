@@ -10,7 +10,6 @@ def add_field_evidence(extra, field, evidence_ids):
 
 
 def build_evidence(evidence_type, source, observation, **details):
-    """Create an evidence item with a content-derived ID without storing it."""
     identity = json.dumps(
         [evidence_type, str(source), str(observation), details.get("model")],
         ensure_ascii=False,
@@ -65,7 +64,6 @@ def remove_evidence_type(extra, evidence_type):
 
 
 def prune_unlinked_evidence(extra, evidence_type):
-    """Drop evidence of one type that no field references."""
     linked = {
         evidence_id
         for evidence_ids in (extra.get("field_evidence") or {}).values()

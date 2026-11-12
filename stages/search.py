@@ -57,8 +57,6 @@ def build_query_specs(record, extra):
 
 
 def enrich_candidates(candidates, errors):
-    """Add page metadata to each candidate, and the earliest Wayback snapshot when the page has no date."""
-
     def enrich_one(item):
         session = thread_session()
         metadata = optional_result(
@@ -87,7 +85,6 @@ def enrich_candidates(candidates, errors):
 
 
 def search_record(record, extra, source, text_search_api, vision_key):
-    """``text_search_api`` is the (provider, search) pair returned by text_search()."""
     provider, search = text_search_api
     result = {
         "status": "ok",

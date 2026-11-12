@@ -82,7 +82,6 @@ def enum_value(value, allowed):
 
 
 def device_and_dtype():
-    """Use FP16 on CUDA and FP32 on CPU, as every stage model did before."""
     import torch
 
     if torch.cuda.is_available():
@@ -91,7 +90,6 @@ def device_and_dtype():
 
 
 def free_model_memory():
-    """Collect released models; callers must drop their own references first."""
     gc.collect()
     torch = sys.modules.get("torch")
     if torch is not None and torch.cuda.is_available():

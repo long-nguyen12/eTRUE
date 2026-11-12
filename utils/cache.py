@@ -1,11 +1,3 @@
-"""Persistent JSON cache for network responses.
-
-Disabled until ``configure_cache`` is called, so library callers (the
-verification pipeline, the website) keep their uncached behaviour. Failed
-calls raise and are never cached; ``keep`` can also reject results that
-carry transient errors.
-"""
-
 import hashlib
 import json
 import sqlite3
@@ -19,7 +11,6 @@ _connection = None
 
 
 def configure_cache(path):
-    """Open the cache at ``path``; ``None`` disables caching."""
     global _connection
     with _lock:
         if _connection is not None:
@@ -45,7 +36,6 @@ def cache_key(namespace, args):
 
 
 def cached(namespace, args, compute, keep=None):
-    """Return the stored result for (namespace, args) or compute and store it."""
     if _connection is None:
         return compute()
     key = cache_key(namespace, args)

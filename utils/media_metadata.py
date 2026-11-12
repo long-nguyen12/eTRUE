@@ -50,7 +50,6 @@ def metadata_status(metadata):
 
 
 def has_usable_metadata(metadata, url=None):
-    """Require an identifiable uploader and meaningful title or description."""
     metadata = metadata or {}
     values = {field: str(metadata.get(field) or "").strip() for field in CORE_METADATA_FIELDS}
     placeholders = {"", "unknown", "none", "null", "n/a", "na", "untitled", "video"}
@@ -80,7 +79,6 @@ def has_usable_metadata(metadata, url=None):
 
 
 def extract_html(result, session):
-    """Use page metadata when yt-dlp cannot find a video or usable metadata."""
     try:
         page = fetch_page_metadata(session, result["url"])
         if metadata_status(page) == "missing":
@@ -133,7 +131,6 @@ def _cacheable_extraction(result):
 
 
 def extract_media(url, session, cookie_file=None, *, html_fallback=True):
-    """Extract platform metadata, reusing cached results when the cache is enabled."""
     return cached(
         "media",
         {"url": url, "html_fallback": html_fallback, "cookies": bool(cookie_file)},

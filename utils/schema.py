@@ -80,7 +80,6 @@ LEGACY_FIELD_NAMES = {"motivation": {"motivation_mismatch_type": "context_mismat
 
 
 def rename_legacy_fields(verification):
-    """Rename legacy fields in a {pillar: fields} mapping in place; return whether anything changed."""
     changed = False
     for pillar, renames in LEGACY_FIELD_NAMES.items():
         values = (verification or {}).get(pillar)
@@ -96,11 +95,6 @@ def rename_legacy_fields(verification):
 
 
 def record_pillars(record):
-    """Return the five pillars of a sidecar or result in either layout.
-
-    Current files keep pillars at the top level; older files and website
-    payloads nest them under ``verification``.
-    """
     record = record or {}
     nested = record.get("verification")
     source = nested if isinstance(nested, dict) else record

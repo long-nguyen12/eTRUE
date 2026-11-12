@@ -1,5 +1,3 @@
-"""Report missing source fields in eTRUE result files."""
-
 import argparse
 import json
 from pathlib import Path

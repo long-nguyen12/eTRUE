@@ -1,5 +1,3 @@
-"""Keep TRUE records whose online video yields usable uploader and caption metadata."""
-
 import argparse
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -205,7 +203,6 @@ def analyze(source, session=None, cookie_file=None):
     valid_urls = [url for url in urls if public_http_url(url)]
 
     def records_where(predicate):
-        """Count records whose group has at least one URL matching ``predicate``."""
         return sum(
             len(group)
             for group in groups.values()

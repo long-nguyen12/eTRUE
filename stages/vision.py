@@ -180,7 +180,6 @@ def _parse_analysis(generated, frames):
 
 
 def apply_vision_analysis(extra, analysis):
-    """Replace this stage's previous outputs so re-runs leave no stale clues."""
     location = extra.setdefault("location", {})
     remove_evidence_type(extra, "keyframe_analysis")
     ok = analysis.get("status") == "ok"

@@ -19,15 +19,10 @@ GOOGLE_VISION_URL = "https://vision.googleapis.com/v1/images:annotate"
 
 
 class SearchQuotaExceeded(StopRun):
-    """The search API rejected the key: its credits ran out or it is invalid."""
+    pass
 
 
 def check_api_key(provider, variable, response):
-    """Stop the run when the key is rejected or out of credits, instead of failing every query.
-
-    Serper answers 403 "Unauthorized." for a bad key and 400 "Not enough credits" once the
-    quota is used up; a 400 for any other reason stays an ordinary per-query error.
-    """
     if response.status_code not in (400, 401, 402, 403):
         return
     try:
@@ -109,11 +104,6 @@ def _serper_results(session, api_key, query):
 
 
 def text_search():
-    """Return (provider name, search(session, query)) for the configured text-search API.
-
-    Serper (Google results) is used when SERPER_API_KEY is set, otherwise Brave Search.
-    Without either key this raises, so a run never proceeds without search evidence.
-    """
     serper_key = os.environ.get("SERPER_API_KEY")
     if serper_key:
         return "Serper", lambda session, query: serper_results(session, serper_key, query)

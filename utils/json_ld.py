@@ -134,7 +134,6 @@ def _article_text(soup, nodes, base_url):
 
 
 def fetch_page_metadata(session, url, *, include_article_text=False):
-    """Fetch page metadata, reusing cached pages when the cache is enabled."""
     from utils.cache import cached
 
     return cached(

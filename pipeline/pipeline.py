@@ -139,12 +139,6 @@ def verify_claim(
     evidence: dict | None = None,
     save_evidence: Path | None = None,
 ) -> dict:
-    """Verify one request.
-
-    ``save_evidence`` writes a snapshot of the normalized claim, media analysis and
-    retrieved evidence. Passing such a snapshot as ``evidence`` skips normalization,
-    media, vision and retrieval, so only the pillar and verdict agents run.
-    """
     payload = validate_payload(payload)
     work_dir = Path(work_dir).resolve()
     result = {

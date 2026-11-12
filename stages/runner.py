@@ -1,12 +1,3 @@
-"""Shared per-record loop for enrichment stages.
-
-Every stage reads a sidecar, updates it and writes it back. The runner adds
-what each stage used to lack: one failing record no longer aborts the stage,
-``resume`` skips records whose stage already succeeded, batches fall back to
-single records when they fail, and rewriting a stage marks the results of
-later stages as stale so partial re-runs are visible in the audit.
-"""
-
 import logging
 import sys
 import threading
@@ -40,7 +31,6 @@ def is_complete(extra, stage):
 
 
 def mark_downstream_stale(extra, stage):
-    """Flag results of later stages that were computed from the previous output."""
     if stage not in PIPELINE_STAGES:
         return
     results = extra.get("stage_results") or {}
@@ -112,11 +102,6 @@ def _record_failure(stage, path, error):
 
 
 def _process(stage, process, batch, progress, shared_seconds=0.0):
-    """Process ``batch``; on failure retry its records one by one.
-
-    Each record's stage result gets ``elapsed_seconds``: its share of the batch time
-    (GPU batches split evenly) plus its share of the stage's ``shared_seconds``.
-    """
     started = time.monotonic()
     try:
         process([(record, extra) for record, _, extra in batch])
@@ -144,7 +129,6 @@ def _process(stage, process, batch, progress, shared_seconds=0.0):
 
 
 def pending_records(stage, records, output, resume):
-    """Return (record, path, sidecar) for records that still need ``stage``."""
     pending = []
     for record in records:
         path = sidecar_path(output, record["claim_id"])
@@ -161,13 +145,6 @@ def run_records(
     stage, records, output, process, *, batch_size=1, workers=1, resume=False, pending=None,
     shared_seconds=0.0,
 ):
-    """Run ``process(items)`` over sidecars, where items are (record, sidecar) pairs.
-
-    ``process`` mutates the sidecars in place; the runner writes them. Use
-    ``batch_size`` for GPU batching and ``workers`` for I/O-bound stages.
-    ``shared_seconds`` is work done once for all records before this loop (such as
-    CLIP embedding); it is split evenly into each record's ``elapsed_seconds``.
-    """
     if pending is None:
         pending = pending_records(stage, records, output, resume)
     progress = _Progress(stage, len(pending))
@@ -190,8 +167,6 @@ def run_records(
 
 
 def each_record(process_one):
-    """Adapt a per-record function ``process_one(record, extra)`` for run_records."""
-
     def process(items):
         for record, extra in items:
             process_one(record, extra)

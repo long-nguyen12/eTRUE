@@ -1,18 +1,3 @@
-"""Rebuild eTRUE from scratch on the GPU server, on the records kept by check_internet_records.py.
-
-    python rebuild_etrue.py                                  fresh run into data/eTRUE_kept
-    python rebuild_etrue.py --output data/eTRUE_kept --resume   continue an interrupted run
-
-Preflight checks stop the run before any work when the GPU, a library, the search API key or
-Wayback is unavailable: the previous run lost every search and most Wayback results that way.
-The network cache lives in OUTPUT/cache, so a fresh OUTPUT also means a fresh (cold) cache.
-Run it inside tmux or nohup: the full enrichment took about 20 hours on an RTX A6000.
-
-When the Serper key runs out of credits the run stops instead of failing every remaining
-record; put a new SERPER_API_KEY in .env and continue with --resume. Search results are
-cached in OUTPUT/cache, so queries answered before the stop do not use credits again.
-"""
-
 import argparse
 import collections
 import json
@@ -30,8 +15,6 @@ INCOMPLETE = {"error", "partial", "parse_error"}
 
 
 class Tee:
-    """Send everything printed to the console and to the log file."""
-
     def __init__(self, console, log):
         self.console, self.log = console, log
 
@@ -45,7 +28,6 @@ class Tee:
 
 
 def run(*arguments):
-    """Run a repository script with this interpreter, streaming its output; stop on failure."""
     command = [sys.executable, *map(str, arguments)]
     print("$ " + " ".join(command), flush=True)
     environment = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
@@ -70,7 +52,6 @@ def run(*arguments):
 
 
 def preflight():
-    """Problems that would spoil the run; warnings are printed but do not stop it."""
     problems = []
     for module in ("torch", "transformers", "yt_dlp", "bs4", "PIL", "numpy", "requests", "dotenv"):
         try:
@@ -132,7 +113,6 @@ def preflight():
 
 
 def incomplete_records(output):
-    """{stage: {status: count}} for stage results that a --resume run would retry."""
     counts = collections.defaultdict(collections.Counter)
     for path in (Path(output) / "annotations").glob("*.json"):
         results = json.loads(path.read_text(encoding="utf-8")).get("stage_results") or {}

@@ -46,8 +46,6 @@ def _json_object(text):
 
 
 def model_dtype():
-    """Qwen3.5 checkpoints are bfloat16; FP16 can overflow their activations, so keep bf16
-    whenever the GPU supports it (Ampere and newer, e.g. A6000) and use FP16 otherwise."""
     return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
 
 

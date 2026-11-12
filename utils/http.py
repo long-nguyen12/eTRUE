@@ -1,5 +1,3 @@
-"""Shared HTTP helpers: per-thread sessions, provider rate limits and retries."""
-
 import os
 import threading
 import time
@@ -9,8 +7,6 @@ RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 
 class RateLimiter:
-    """Allow at most one call per ``interval`` seconds across all threads."""
-
     def __init__(self, interval):
         self.interval = interval
         self._lock = threading.Lock()
@@ -47,7 +43,6 @@ _local = threading.local()
 
 
 def thread_session(user_agent=USER_AGENT):
-    """Return a requests session reused by the current thread."""
     import requests
 
     sessions = getattr(_local, "sessions", None)
@@ -61,7 +56,6 @@ def thread_session(user_agent=USER_AGENT):
 
 
 def request(session, method, url, *, provider=None, retries=3, backoff=2.0, **kwargs):
-    """Send a request, waiting for the provider limit and retrying transient failures."""
     import requests
 
     limiter = LIMITERS.get(provider)

@@ -112,7 +112,6 @@ def is_factcheck_text(value):
 
 
 def _page_content(soup, title, description):
-    """Prefer the article matching the page, rather than a related-story card."""
     ignored = {
         "this", "that", "with", "from", "have", "will", "when", "what",
         "news", "video", "watch", "breaking", "latest", "live", "updates",
@@ -420,7 +419,6 @@ def build_queries(payload, components, media):
 
 
 def collect_evidence(payload, components, media, store, errors):
-    """Collect into the caller's store without consulting dataset labels."""
     from dotenv import load_dotenv
 
     load_dotenv()

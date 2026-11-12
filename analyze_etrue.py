@@ -1,5 +1,3 @@
-"""Generate the dataset analysis used in the eTRUE dataset report."""
-
 import argparse
 from collections import Counter
 from pathlib import Path

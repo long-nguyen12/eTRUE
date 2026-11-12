@@ -1,5 +1,3 @@
-"""Pydantic contracts for Qwen responses; evidence grounding is checked separately."""
-
 from functools import lru_cache
 import json
 from typing import Annotated, Literal
@@ -125,7 +123,6 @@ PILLAR_FIELDS = {
 
 @lru_cache(maxsize=5)
 def pillar_output_model(pillar: PillarName) -> type[BaseModel]:
-    """Require exactly the named pillar in each envelope, without duplicating schemas."""
     fields = PILLAR_FIELDS[pillar]
     name = pillar.capitalize()
     field_group = create_model(name + "FieldGroup", __base__=OutputModel,
@@ -181,7 +178,6 @@ def validate_output(model: type[BaseModel], value: dict) -> dict:
 
 
 def parse_json_object(text: str) -> dict:
-    """Reject malformed JSON, prose, code fences and non-object roots."""
     try:
         value = JsonObject.model_validate_json(text).root
         _check_finite_numbers(value)

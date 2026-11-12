@@ -77,7 +77,6 @@ def _download_audio(url, directory):
 
 
 def whisper_settings():
-    """Model and device for Faster Whisper; ETRUE_WHISPER_MODEL/ETRUE_WHISPER_DEVICE override them."""
     import torch
 
     model_name = os.environ.get("ETRUE_WHISPER_MODEL") or MODELS["transcript"]

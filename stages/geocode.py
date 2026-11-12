@@ -145,8 +145,6 @@ def classify_location_mismatch(claimed, verified, claimed_row=None, verified_row
 
 
 def nominatim_rows(query, session):
-    """Nominatim candidates for ``query``; cached and limited to one request per second."""
-
     def search():
         response = request(
             session,

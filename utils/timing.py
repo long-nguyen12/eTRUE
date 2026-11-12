@@ -1,10 +1,3 @@
-"""Wall-clock log of dataset-construction runs: one JSON line per build or stage invocation.
-
-Per-record processing time lives in each sidecar (stage_results[...]["elapsed_seconds"]);
-this log adds the wall-clock time of every run, including whole-dataset steps such as
-build, audit and export. etrue_timing.py combines both into a report.
-"""
-
 import json
 import sys
 from pathlib import Path
@@ -13,7 +6,6 @@ RUNS_FILE = "timing_runs.jsonl"
 
 
 def device_name():
-    """GPU name when a stage loaded torch with CUDA, otherwise None."""
     torch = sys.modules.get("torch")
     if torch is not None and torch.cuda.is_available():
         return torch.cuda.get_device_name(0)

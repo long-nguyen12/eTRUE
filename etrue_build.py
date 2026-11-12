@@ -164,7 +164,6 @@ def check_output(records, output, split_by_id):
 
 
 def build(source, output, reset_annotations=False, ids_file=None):
-    """Write one sidecar per record; ``ids_file`` limits the dataset to the listed claim IDs."""
     records = load_records(source)
     source_records = len(records)
     if ids_file is not None:

@@ -1,5 +1,3 @@
-"""Enrich eTRUE sidecars stage by stage."""
-
 import argparse
 import importlib
 import logging
@@ -40,7 +38,6 @@ def parse_args(argv=None):
 
 
 def dataset_records(args):
-    """Source records of the dataset in OUTPUT, i.e. those etrue_build.py wrote a sidecar for."""
     records = selected_records(args.source, args.ids, None)
     annotations = args.output / "annotations"
     present = {path.stem for path in annotations.glob("*.json")}

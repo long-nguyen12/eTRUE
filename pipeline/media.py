@@ -1,5 +1,3 @@
-"""Prepare supplied media without audio analysis or dataset writes."""
-
 from __future__ import annotations
 
 import json

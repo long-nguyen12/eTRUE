@@ -18,7 +18,6 @@ MAX_MATCHES = 5
 
 
 def hamming_matrix(first, second):
-    """Pairwise bit distances between two lists of 64-bit hashes."""
     import numpy as np
 
     xor = np.asarray(first, dtype=np.uint64)[:, None] ^ np.asarray(second, dtype=np.uint64)[None, :]

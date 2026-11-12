@@ -8,7 +8,6 @@ log = logging.getLogger("etrue")
 
 
 def image_dhash(image):
-    """64-bit difference hash of a PIL image."""
     from PIL import Image
 
     pixels = list(image.convert("L").resize((9, 8), Image.Resampling.LANCZOS).getdata())
@@ -20,7 +19,6 @@ def image_dhash(image):
 
 
 def embed_keyframes(records, source):
-    """Return {claim_id: {"embeddings", "frames", "hashes"}} for records with keyframes."""
     import torch
     from PIL import Image
     from transformers import AutoProcessor, CLIPModel

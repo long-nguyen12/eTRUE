@@ -1,5 +1,3 @@
-"""Evidence shared by all components of one verification request."""
-
 import hashlib
 import json
 import re
@@ -42,7 +40,6 @@ class EvidenceStore:
         return list(self._items.values())
 
     def restore(self, items):
-        """Reload items saved from another store (an evidence snapshot), keeping their IDs."""
         self._items = {item["id"]: dict(item) for item in items}
 
     def add(
@@ -84,7 +81,6 @@ class EvidenceStore:
 
 
 def validate_citations(citations, evidence, *, decisive=False):
-    """Only accept actual quotes from evidence supplied to the current prompt."""
     by_id = {item["id"]: item for item in evidence}
     valid = []
     if not isinstance(citations, list):

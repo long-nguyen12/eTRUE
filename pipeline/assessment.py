@@ -690,7 +690,6 @@ def _build_pipeline_context(store, errors):
 
 
 def _validate_verdict_reviews(raw, results):
-    """Keep prior findings when a single review fails its strict contract."""
     invalid = {}
     if isinstance(raw, dict) and isinstance(raw.get("component_verdicts"), list):
         raw = deepcopy(raw)

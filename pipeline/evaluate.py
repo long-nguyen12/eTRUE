@@ -1,11 +1,3 @@
-"""Score verification runs against the original TRUE ratings.
-
-Ratings are read only here, after verification, and never enter prompts. They map onto
-TRUE/FALSE through pipeline.assessment.LABEL_COMPOSITION. No rating maps to NEI, so a
-predicted NEI counts as wrong for accuracy and recall and is reported as the NEI rate;
-decided_accuracy scores only the records where the run committed to TRUE or FALSE.
-"""
-
 import argparse
 import json
 from collections import Counter, defaultdict
@@ -33,7 +25,6 @@ def _ratio(part, whole):
 
 
 def score(rows):
-    """Metrics for (gold, predicted) pairs: gold TRUE/FALSE, predicted TRUE/FALSE/NEI."""
     confusion = {gold: dict.fromkeys(PREDICTED_LABELS, 0) for gold in GOLD_LABELS}
     for gold, predicted in rows:
         confusion[gold][predicted if predicted in PREDICTED_LABELS else "NEI"] += 1
@@ -67,7 +58,6 @@ def score(rows):
 
 
 def gold_labels(dataset_root, claim_ids):
-    """Map each record's TRUE rating onto TRUE/FALSE; unmapped ratings are counted, not scored."""
     gold, unmapped = {}, Counter()
     for claim_id in claim_ids:
         rating = _read(Path(dataset_root) / (claim_id + ".json")).get("rating")
@@ -88,8 +78,6 @@ def load_results(run_dir):
 
 
 def evaluate(results, gold, claim_ids):
-    """Score results for claim_ids. Technical errors count as NEI in "all" and are left out
-    of "completed"; records without a result are listed as missing, not scored."""
     rows, completed, by_rating = [], [], defaultdict(list)
     statuses, missing = Counter(), []
     for claim_id in claim_ids:

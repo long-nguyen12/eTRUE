@@ -13,7 +13,6 @@ FINISHED_STATUSES = {"ok", "partial"}
 
 
 def input_error_result(error, stage="input"):
-    """Result for a record whose input could not be read, shaped like verify_claim errors."""
     return {
         "claim": None,
         "verdict": "NEI",
@@ -24,7 +23,6 @@ def input_error_result(error, stage="input"):
 
 
 def _finished_result(path, model):
-    """A completed result written earlier by the same model, or None to run the record."""
     try:
         result = read_json(path)
     except (OSError, ValueError):
@@ -68,14 +66,6 @@ def run_true_test(
     evidence_dir: Path | None = None,
     ids_file: Path | None = None,
 ) -> dict:
-    """Verify the TRUE test split; each record's evidence is saved under output_dir/evidence.
-
-    ids_file keeps only the listed test records (e.g. data/eTRUE_filtered/kept_ids.txt).
-
-    resume keeps ok/partial results written earlier by the same model and reruns the rest.
-    evidence_dir reuses another run's evidence snapshots, so only the pillar and verdict
-    agents run and different models or budgets judge identical evidence.
-    """
     dataset_root = Path(dataset_root).resolve()
     output_dir = Path(output_dir).resolve()
     evidence_dir = Path(evidence_dir).resolve() if evidence_dir else None

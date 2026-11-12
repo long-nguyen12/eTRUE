@@ -21,17 +21,10 @@ from utils.ytdlp import cookie_file_from_env
 
 
 class WaybackUnavailable(RuntimeError):
-    """Wayback is skipped while too many consecutive calls have failed."""
+    pass
 
 
 class _CircuitBreaker:
-    """Stop calling a failing service instead of waiting on retries for every record.
-
-    A failed Wayback call costs ~17 s of retries and backoff, or ~95 s on timeouts.
-    After ``limit`` consecutive failures, calls fail immediately for ``cooldown``
-    seconds; the first call after that probes the service again.
-    """
-
     def __init__(self, limit, cooldown):
         self.limit, self.cooldown = limit, cooldown
         self.failures = 0
@@ -114,7 +107,6 @@ def restore_true_metadata(record, extra):
 
 
 def extract_uploader_from_url(url):
-    """Infer an account identifier only when the URL path contains one."""
     parsed = urlsplit(str(url or "").strip())
     host = (parsed.hostname or "").lower()
     parts = [part for part in parsed.path.split("/") if part]
@@ -181,7 +173,6 @@ def apply_metadata(extra, extraction, retrieved_at, source, original_url=None):
 
 
 def apply_archive(extra, archive, retrieved_at):
-    """Record the earliest Wayback snapshot without discarding an earlier known date."""
     provenance = extra["provenance"]
     if not provenance.get("earliest_known_date") or archive["date"] < provenance["earliest_known_date"]:
         provenance["earliest_known_date"] = archive["date"]

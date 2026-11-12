@@ -1,9 +1,5 @@
 class StopRun(Exception):
-    """A failure every remaining record would hit, such as an exhausted or rejected API key.
-
-    It is never recorded per record: the run stops so the cause can be fixed (for example a
-    new API key), and --resume then continues with the records that were not finished.
-    """
+    pass
 
 
 def optional_result(errors, label, operation):

@@ -1,5 +1,3 @@
-"""Run verification directly on the TRUE_Dataset test directory."""
-
 import argparse
 from pathlib import Path
 

@@ -94,7 +94,6 @@ def load_records(source):
 
 
 def read_ids(path):
-    """Claim IDs listed one per line (e.g. data/eTRUE_filtered/kept_ids.txt), in file order."""
     lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
     return list(dict.fromkeys(line.strip() for line in lines if line.strip()))
 
@@ -114,7 +113,6 @@ def sidecar_path(output, claim_id):
 
 
 def evenly_spaced(items, maximum):
-    """Pick up to ``maximum`` items spread across the sequence, keeping both ends."""
     items = list(items)
     if maximum <= 0:
         return []

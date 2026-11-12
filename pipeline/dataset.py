@@ -1,5 +1,3 @@
-"""Read-only adapter for TRUE_Dataset's test split, without fact-check labels."""
-
 import json
 import re
 from pathlib import Path
@@ -25,7 +23,6 @@ VIDEO_EXTENSIONS = {
 
 
 def list_test_ids(dataset_root, limit=None, ids_file=None):
-    """Test IDs in test_set.txt order; ``ids_file`` keeps only the listed IDs (e.g. kept_ids.txt)."""
     root = Path(dataset_root).resolve()
     file_set = root.parent / "test_set.txt"
     items = [

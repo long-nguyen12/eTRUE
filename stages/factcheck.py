@@ -48,7 +48,6 @@ def is_missing(value):
 
 
 def article_documents(record, extra):
-    """Return the fact-check article and article text from reputable retrieved pages."""
     data = record["data"]
     documents = [
         {
@@ -257,7 +256,6 @@ def _retained_fields(extra):
 
 
 def passage_requests(record, extra):
-    """Build (evidence, job, context) per passage; every passage asks for the fields missing now."""
     missing = missing_fields(extra)
     if not missing:
         return []
@@ -298,7 +296,6 @@ def passage_requests(record, extra):
 
 
 def merge_passage_results(extra, requests, results):
-    """Merge passage answers in source order; only passages that add fields are stored."""
     report = {
         "status": "ok",
         "accepted_fields": _retained_fields(extra),
@@ -327,7 +324,6 @@ def merge_passage_results(extra, requests, results):
 
 
 def generate_passages(model, prompts, batch_size):
-    """Generate answers for (job, prompt) pairs, skipping prompts over the token budget."""
     outputs = [None] * len(prompts)
     runnable = []
     for index, (_, prompt) in enumerate(prompts):

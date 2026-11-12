@@ -1,19 +1,3 @@
-"""Report eTRUE dataset-construction time per stage, per Qwen text job and per pillar.
-
-Per-record processing time comes from the sidecars: the stage runner writes
-stage_results[...]["elapsed_seconds"] and the text stage adds one per prompt job in
-stage_results.text.parts. Whole-dataset steps (build, audit, export) and wall-clock
-totals come from OUTPUT/timing_runs.jsonl, written by etrue_build.py and etrue_enrich.py.
-
-Processing time is the sum of per-record times. GPU batches are split evenly over their
-records and threaded stages (web, search) count each record's own time, so it is the
-sequential-equivalent cost and survives --resume and partial reruns; the wall-clock time
-of parallel stages is lower and is reported separately. Pillars share components
-(COMPONENT_PILLARS, following the pillar_pipelines diagram): "inclusive" counts a shared
-component fully for every pillar it serves, "split" divides it evenly between them, so
-split times add up to the total.
-"""
-
 import argparse
 import statistics
 from pathlib import Path
@@ -56,7 +40,6 @@ def _seconds(result):
 
 
 def collect(output, ids=None):
-    """Per-record seconds for every stage and text job, read from the sidecars."""
     stage_times = {stage: [] for stage in RECORD_STAGES}
     component_times = {component: [] for component in COMPONENT_PILLARS if component not in RUN_ONLY}
     records = 0
@@ -96,7 +79,6 @@ def summarize(values):
 
 
 def summarize_runs(runs):
-    """Wall-clock per stage from the run log; the latest successful run comes last."""
     by_stage = {}
     for run in runs:
         summary = by_stage.setdefault(
@@ -112,7 +94,6 @@ def summarize_runs(runs):
 
 
 def attribute(component_seconds):
-    """Pillar times: inclusive counts shared components fully, split divides them evenly."""
     pillars = {
         pillar: {"inclusive_seconds": 0.0, "split_seconds": 0.0, "components": []} for pillar in PILLARS
     }

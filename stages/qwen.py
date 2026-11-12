@@ -1,11 +1,3 @@
-"""One Qwen model shared by the vision, text and factcheck stages.
-
-The stages previously loaded the same checkpoint three times with three model
-classes. ``shared_qwen`` loads it once (multimodal, so it serves both images
-and text) and keeps it until ``release_qwen``. Generation is batched with
-left padding; greedy decoding keeps outputs deterministic.
-"""
-
 import inspect
 import logging
 
@@ -67,14 +59,12 @@ class QwenModel:
         return [self.tokenizer.decode(row[width:], skip_special_tokens=True) for row in output_ids]
 
     def generate_text(self, prompts, max_new_tokens):
-        """Generate one completion per chat prompt string, in input order."""
         if not prompts:
             return []
         inputs = self.tokenizer(list(prompts), return_tensors="pt", padding=True, truncation=False)
         return self._generate(inputs, max_new_tokens)
 
     def generate_vision(self, conversations, max_new_tokens):
-        """Generate one completion per multimodal conversation, in input order."""
         if not conversations:
             return []
         # Newer transformers take processor options in processor_kwargs; older ones take them directly.

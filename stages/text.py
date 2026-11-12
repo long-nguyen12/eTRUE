@@ -37,7 +37,6 @@ def parse_job_output(job, generated):
 
 
 def generate_job_results(model, job, evidence_texts):
-    """Run one prompt job over several evidence texts in a single batch."""
     budget = job.get("max_input_tokens", DEFAULT_MAX_INPUT_TOKENS)
     results = [None] * len(evidence_texts)
     batch = []
@@ -59,7 +58,6 @@ def generate_job_results(model, job, evidence_texts):
 
 
 def generate_text_results(model, groundings):
-    """Run every prompt job for a batch of (grounding_text, event_grounding_text)."""
     analyses = [{} for _ in groundings]
     parts = [{} for _ in groundings]
     for job in TEXT_PROMPT_JOBS:
