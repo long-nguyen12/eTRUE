@@ -2,6 +2,7 @@ import argparse
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from utils.files import write_json
 
@@ -14,6 +15,18 @@ RATING_LABELS = {
     rating: label for label, ratings in LABEL_COMPOSITION.items() for rating in ratings
 }
 COMPLETED_STATUSES = {"ok", "partial"}
+# Fixed explanations written by assessment.analyze_component when it leaves a pillar unknown;
+# any other explanation is the agent's own wording.
+RULE_REASONS = (
+    "Supporting and refuting evidence remain in conflict",
+    "No independently grounded",
+    "Video provenance remains unknown",
+    "Assessment conflicts with validated pillar fields",
+    "Claim and observed context cannot be compared reliably",
+    "Capture date is less precise than the asserted date",
+    "Agent analysis failed",
+    "Insufficient independently grounded evidence",
+)
 
 
 def _read(path):
@@ -58,15 +71,19 @@ def score(rows):
 
 
 def gold_labels(dataset_root, claim_ids):
-    gold, unmapped = {}, Counter()
+    gold, unmapped, hosts = {}, Counter(), {}
     for claim_id in claim_ids:
-        rating = _read(Path(dataset_root) / (claim_id + ".json")).get("rating")
+        record = _read(Path(dataset_root) / (claim_id + ".json"))
+        rating = record.get("rating")
+        # Host of the fact-check article the record came from, for the leak check only.
+        host = urlsplit(str(record.get("url") or "")).hostname or ""
+        hosts[claim_id] = host.lower().removeprefix("www.")
         label = RATING_LABELS.get(rating)
         if label in GOLD_LABELS:
             gold[claim_id] = (rating, label)
         else:
             unmapped[str(rating)] += 1
-    return gold, unmapped
+    return gold, unmapped, hosts
 
 
 def load_results(run_dir):
@@ -104,6 +121,115 @@ def evaluate(results, gold, claim_ids):
             for rating, metrics in ((rating, score(pairs)) for rating, pairs in sorted(by_rating.items()))
         },
     }
+
+
+def _unknown_reason(assessment):
+    prior = assessment.get("prior_status", "unknown")
+    if prior != "unknown":
+        return "verdict review downgraded " + prior
+    explanation = assessment.get("prior_explanation", assessment.get("explanation")) or ""
+    return next(
+        (reason for reason in RULE_REASONS if explanation.startswith(reason)),
+        "agent returned unknown",
+    )
+
+
+def diagnose(results, gold, claim_ids, hosts):
+    proposed, gate, gate_correct = [], Counter(), Counter()
+    statuses, reviews = defaultdict(Counter), Counter()
+    nei_reasons, error_stages = Counter(), Counter()
+    pages, nei, nei_without_pages = [], 0, 0
+    leaks = {"url": [], "mention": []}
+    for claim_id in claim_ids:
+        result = results.get(claim_id)
+        if result is None:
+            continue
+        for stage in {str(e.get("stage")) for e in result.get("errors") or []}:
+            error_stages[stage] += 1
+        evidence = result.get("evidence") or []
+        host = hosts.get(claim_id)
+        if host:
+            if any(
+                host in str(e.get(key) or "").lower()
+                for e in evidence for key in ("source", "final_url", "canonical_url")
+            ):
+                leaks["url"].append(claim_id)
+            if any(host.split(".")[0] in str(e.get("observation")).casefold() for e in evidence):
+                leaks["mention"].append(claim_id)
+        if result.get("status") not in COMPLETED_STATUSES:
+            continue
+        label, final = gold[claim_id][1], result.get("verdict")
+        page_count = sum(e.get("type") == "retrieved_page" for e in evidence)
+        pages.append(page_count)
+        if result.get("proposed_verdict"):
+            proposed.append((label, result["proposed_verdict"]))
+            if result["proposed_verdict"] != final:
+                change = result["proposed_verdict"] + " -> " + str(final)
+                gate[change] += 1
+                gate_correct[change] += result["proposed_verdict"] == label
+        unknown = set()
+        for component in result.get("component_results") or []:
+            assessments = {"core": component["core_assessment"], **component["pillar_assessments"]}
+            for pillar, assessment in assessments.items():
+                status = assessment["status"]
+                statuses[pillar][status] += 1
+                prior = assessment.get("prior_status", status)
+                if prior != status:
+                    reviews[pillar + ": " + prior + " -> " + status] += 1
+                # An unknown provenance only blocks the verdict when the claim requires it.
+                if status == "unknown" and (
+                    pillar != "provenance" or component.get("provenance_required", True)
+                ):
+                    unknown.add(pillar + ": " + _unknown_reason(assessment))
+        if final == "NEI":
+            nei += 1
+            nei_without_pages += not page_count
+            nei_reasons.update(unknown)
+    return {
+        # The verdict agent's label before the grounding check, on completed results.
+        "proposed": score(proposed),
+        "gate_changes": {
+            change: {"records": count, "proposed_correct": gate_correct[change]}
+            for change, count in gate.most_common()
+        },
+        "assessment_statuses": {pillar: dict(counts) for pillar, counts in statuses.items()},
+        "review_changes": dict(reviews.most_common()),
+        "nei_records": nei,
+        # Records counted once per reason; one NEI record can have several.
+        "nei_unknown_reasons": dict(nei_reasons.most_common()),
+        "error_stages": dict(error_stages.most_common()),
+        "retrieved_pages": {
+            "mean": round(sum(pages) / len(pages), 2) if pages else None,
+            "records_without": sum(not count for count in pages),
+            "nei_records_without": nei_without_pages,
+        },
+        "factcheck_leaks": leaks,
+    }
+
+
+def _print_diagnostics(info, evaluation, diagnostics):
+    print("\nDiagnostics: " + info["run"][-60:])
+    gated, proposed = evaluation["completed"], diagnostics["proposed"]
+    for name, metrics in (("after gate", gated), ("before gate", proposed)):
+        print("  %-11s records=%s accuracy=%s macroF1=%s NEI=%s" % (
+            name, metrics["records"], metrics["accuracy"], metrics["macro_f1"], metrics["nei_rate"],
+        ))
+    for change, row in diagnostics["gate_changes"].items():
+        print("  gate %s: %d records, %d had a correct proposal" % (
+            change, row["records"], row["proposed_correct"],
+        ))
+    print("  NEI records: %d; unknown assessments behind them:" % diagnostics["nei_records"])
+    for reason, count in list(diagnostics["nei_unknown_reasons"].items())[:10]:
+        print("    %4d  %s" % (count, reason))
+    pages = diagnostics["retrieved_pages"]
+    print("  retrieved pages: mean %s, none in %d records (%d of them NEI)" % (
+        pages["mean"], pages["records_without"], pages["nei_records_without"],
+    ))
+    print("  records with errors by stage: %s" % (diagnostics["error_stages"] or "none"))
+    leaks = diagnostics["factcheck_leaks"]
+    print("  fact-check source leaks: %d by URL, %d by mention" % (
+        len(leaks["url"]), len(leaks["mention"]),
+    ))
 
 
 def run_info(run_dir, results):
@@ -155,13 +281,14 @@ def main(argv=None):
 
     claim_ids = list_test_ids(args.dataset, ids_file=args.ids)
     selection = {"ids_file": str(args.ids) if args.ids else None}
-    gold, unmapped = gold_labels(args.dataset, claim_ids)
+    gold, unmapped, hosts = gold_labels(args.dataset, claim_ids)
     labelled = [claim_id for claim_id in claim_ids if claim_id in gold]
     runs = []
     for run_dir in args.runs:
         results = load_results(run_dir)
         info = run_info(run_dir, results)
         evaluation = evaluate(results, gold, labelled)
+        evaluation["diagnostics"] = diagnose(results, gold, labelled, hosts)
         write_json(Path(run_dir) / "evaluation.json", {
             **info, **selection, "unmapped_ratings": dict(unmapped), **evaluation,
         })
@@ -170,6 +297,8 @@ def main(argv=None):
         "Each run on its own results (%d labelled records)" % len(labelled),
         [(info, evaluation) for info, _, evaluation in runs],
     )
+    for info, _, evaluation in runs:
+        _print_diagnostics(info, evaluation, evaluation["diagnostics"])
 
     comparison = None
     if len(runs) > 1:

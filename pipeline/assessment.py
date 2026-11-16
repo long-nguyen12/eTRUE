@@ -978,6 +978,9 @@ You are verdict_agent. Return only a valid JSON object matching response_templat
                 explanation = empty_assessment()["explanation"]
             component_corrected |= status != review["status"]
             assessment.update(
+                # Kept for diagnosis: the pillar finding before this review.
+                prior_status=assessment["status"],
+                prior_explanation=assessment["explanation"],
                 status=status,
                 explanation=plain_explanation(explanation),
                 reviewed_by="verdict_agent",
@@ -1002,6 +1005,8 @@ You are verdict_agent. Return only a valid JSON object matching response_templat
         corrected |= component_corrected or decision["verdict"] != label
         result.update(
             verdict=label,
+            # The verdict agent's own label, before the grounding check above.
+            proposed_verdict=decision["verdict"],
             explanation=explanation,
         )
         result["citations"] = _decision_citations(result, store.items)
@@ -1060,6 +1065,7 @@ You are verdict_agent. Return only a valid JSON object matching response_templat
     return {
         "aggregator_agent": "verdict_agent",
         "verdict": overall,
+        "proposed_verdict": raw["verdict"],
         "explanation": explanation,
         "open_questions": questions,
         "citations": cited,

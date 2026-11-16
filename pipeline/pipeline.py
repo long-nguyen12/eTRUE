@@ -147,6 +147,7 @@ def verify_claim(
         "claim_components": [],
         "component_results": [],
         "verdict": "NEI",
+        "proposed_verdict": None,
         "explanation": "",
         "open_questions": [],
         "citations": [],
