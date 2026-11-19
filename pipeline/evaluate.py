@@ -1,6 +1,7 @@
 import argparse
 import json
 from collections import Counter, defaultdict
+from math import comb
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -232,6 +233,54 @@ def _print_diagnostics(info, evaluation, diagnostics):
     ))
 
 
+def paired_changes(reference, results, gold, claim_ids, ablated):
+    transitions, pillar_statuses = Counter(), Counter()
+    fixed = broken = 0
+    for claim_id in claim_ids:
+        before, after = reference[claim_id].get("verdict"), results[claim_id].get("verdict")
+        if before == after:
+            continue
+        transitions[str(before) + " -> " + str(after)] += 1
+        label = gold[claim_id][1]
+        fixed += after == label
+        broken += before == label
+        # What the excluded pillars had found in the reference run, once per record.
+        pillar_statuses.update({
+            pillar + ": " + component["pillar_assessments"][pillar]["status"]
+            for component in reference[claim_id].get("component_results") or []
+            for pillar in ablated
+        })
+    # Exact two-sided McNemar test on the records only one of the two runs got right.
+    discordant = fixed + broken
+    tail = sum(comb(discordant, k) for k in range(min(fixed, broken) + 1)) / 2 ** discordant
+    return {
+        "changed": sum(transitions.values()),
+        "fixed": fixed,
+        "broken": broken,
+        "mcnemar_p": round(min(1.0, 2 * tail), 4),
+        "transitions": dict(transitions.most_common()),
+        "reference_pillar_statuses": dict(pillar_statuses.most_common()),
+    }
+
+
+def _print_changes(reference, rows):
+    print("\nVerdict changes against " + reference["run"][-60:])
+    header = "%-40s %-24s %7s %5s %6s %8s" % (
+        "run", "excluded pillars", "changed", "fixed", "broken", "p"
+    )
+    print(header)
+    print("-" * len(header))
+    for row in rows:
+        changes = row["against_first"]
+        print("%-40s %-24s %7d %5d %6d %8s" % (
+            row["run"][-40:], ",".join(row["ablated_pillars"])[-24:] or "-",
+            changes["changed"], changes["fixed"], changes["broken"], changes["mcnemar_p"],
+        ))
+        details = {**changes["transitions"], **changes["reference_pillar_statuses"]}
+        if details:
+            print("  " + ", ".join("%s: %d" % item for item in details.items()))
+
+
 def run_info(run_dir, results):
     report_path = Path(run_dir) / "batch_report.json"
     report = _read(report_path) if report_path.is_file() else {}
@@ -243,6 +292,8 @@ def run_info(run_dir, results):
         "context_tokens": report.get("context_tokens"),
         "dtype": report.get("dtype"),
         "evidence_dir": report.get("evidence_dir"),
+        "pillars_dir": report.get("pillars_dir"),
+        "ablated_pillars": report.get("ablated_pillars") or [],
     }
 
 
@@ -312,6 +363,12 @@ def main(argv=None):
             "Runs compared on the %d records all of them scored" % len(common),
             [(row, row) for row in comparison["runs"]],
         )
+        # The first run is the reference, e.g. the full pipeline in a pillar ablation.
+        for row, (_, results, _) in zip(comparison["runs"][1:], runs[1:]):
+            row["against_first"] = paired_changes(
+                runs[0][1], results, gold, common, row["ablated_pillars"]
+            )
+        _print_changes(comparison["runs"][0], comparison["runs"][1:])
     if args.output:
         write_json(args.output, {
             "dataset": str(args.dataset),

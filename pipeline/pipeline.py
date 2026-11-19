@@ -4,7 +4,7 @@ from pathlib import Path
 from utils.errors import StopRun
 from utils.files import now, write_json
 
-from .assessment import analyze_component, predict_verdict
+from .assessment import analyze_component, empty_assessment, predict_verdict
 from .evidence import EvidenceStore
 from .media import prepare_media
 from .output_schemas import ClaimNormalizationOutput, validate_output
@@ -138,6 +138,8 @@ def verify_claim(
     runtime: QwenRuntime | None = None,
     evidence: dict | None = None,
     save_evidence: Path | None = None,
+    save_pillars: Path | None = None,
+    ablate=(),
 ) -> dict:
     payload = validate_payload(payload)
     work_dir = Path(work_dir).resolve()
@@ -265,15 +267,48 @@ def verify_claim(
         stage = "model"
         runtime.load_text()
         stage = "pillars"
-        reference = {
-            "post_url": payload.get("post_url"),
-            "frames": [str(p) for p in media["frames"]],
-            "video_path": media["video_path"],
-        }
-        for component in components:
-            result["component_results"].append(
-                analyze_component(component, store, runtime, errors, reference)
-            )
+        if evidence is not None and "component_results" in evidence:
+            # A pillar snapshot: the pillar agents are not rerun, only the verdict agent.
+            result["component_results"] = evidence["component_results"]
+            result["pillar_model"] = evidence.get("pillar_model")
+        else:
+            reference = {
+                "post_url": payload.get("post_url"),
+                "frames": [str(p) for p in media["frames"]],
+                "video_path": media["video_path"],
+            }
+            for component in components:
+                result["component_results"].append(
+                    analyze_component(component, store, runtime, errors, reference)
+                )
+            result["pillar_model"] = runtime.model_name
+            if save_pillars is not None:
+                # The evidence snapshot plus the pillar findings before the verdict review,
+                # so pillars can be excluded later by rerunning the verdict agent alone.
+                write_json(
+                    save_pillars,
+                    {
+                        "claim": payload["claim"],
+                        "model": result["evidence_model"],
+                        "pillar_model": runtime.model_name,
+                        "created_at": now(),
+                        "normalized_claim": normalized,
+                        "claim_components": components,
+                        "media": result["media"],
+                        "media_analysis": media["analysis"],
+                        "evidence": store.items,
+                        "errors": errors,
+                        "component_results": result["component_results"],
+                    },
+                )
+        for component_result in result["component_results"]:
+            for pillar in ablate:
+                # Same treatment as a dimension the claim does not assert: no review, no veto.
+                component_result["pillar_assessments"][pillar] = {
+                    **empty_assessment(False),
+                    "explanation": "Pillar excluded from this run.",
+                    "agent": pillar + "_agent",
+                }
         stage = "verdict"
         result.update(
             predict_verdict(
