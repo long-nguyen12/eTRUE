@@ -38,7 +38,6 @@ class ClaimComponent(OutputModel):
 
 
 class ClaimNormalizationOutput(OutputModel):
-    normalized_claim: NonemptyString
     claim_components: Annotated[list[ClaimComponent], Field(min_length=1)]
 
 

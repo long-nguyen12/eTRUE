@@ -220,10 +220,11 @@ def inspect_page(session, url, *, require_body=True):
         content = bytearray()
         for chunk in response.iter_content(chunk_size=65536):
             content.extend(chunk)
-            if len(content) >= 1000000:
+            # 5 MB: YouTube watch pages are about 1.3 MB.
+            if len(content) >= 5000000:
                 break
         # An incomplete page cannot be screened for markup later in the document.
-        if len(content) >= 1000000:
+        if len(content) >= 5000000:
             return None
         html = bytes(content).decode(
             getattr(response, "encoding", None) or "utf-8", errors="replace"
@@ -319,12 +320,16 @@ def inspect_page(session, url, *, require_body=True):
         ["script", "style", "noscript", "nav", "footer", "header", "form"]
     ):
         tag.decompose()
-    # Screen the remaining page, not the site chrome removed above.
-    if is_factcheck_text(soup.get_text(" ", strip=True)):
+    # News pages often mention "fact check" in passing; in the page body, reject only
+    # rating language and named fact-checkers' conclusions.
+    page_text = soup.get_text(" ", strip=True)
+    if (
+        RATING_MARKER.search(page_text)
+        or FACTCHECK_ATTRIBUTION.search(page_text)
+        or (FACTCHECK_CONCLUSION.search(page_text) and RATING_CUE.search(page_text))
+    ):
         return None
     body_text = _page_content(soup, title, description)
-    if is_factcheck_text(body_text):
-        return None
     body = _clean(body_text) if not access_challenge and _meaningful_body(body_text, title) else ""
     if require_body and not body:
         return None
@@ -430,19 +435,16 @@ def collect_evidence(payload, components, media, store, errors):
     inspected = set()
     failed = set()
     attempts = {"metadata": 0, "web": 0, "social": 0, "image": 0}
-    limits = {"metadata": 4, "web": 6, "social": 4, "image": 4}
+    limits = {"metadata": 4, "web": 3, "social": 4, "image": 4}
     archive_urls = []
 
     def page_for(url, *, purpose="web"):
         if not public_http_url(url) or is_factcheck_url(url):
-            print(f"Skipping page_for({url}): not public or is factcheck", flush=True)
             return None
         key = _url_key(url)
         if key in inspected:
-            print(f"Skipping page_for({url}): already inspected", flush=True)
             return pages.get(key)
         if attempts[purpose] >= limits[purpose]:
-            print(f"Skipping page_for({url}): inspected limit reached", flush=True)
             return None
         inspected.add(key)
         attempts[purpose] += 1
@@ -452,7 +454,6 @@ def collect_evidence(payload, components, media, store, errors):
             raise
         except Exception as error:
             failed.add(key)
-            print(f"Error inspecting page {url}: {error}", flush=True)
             _error(errors, "retrieval.page", error)
             return None
         if not page:
@@ -490,7 +491,6 @@ def collect_evidence(payload, components, media, store, errors):
     try:
         post_url = payload.get("post_url")
         post_page = page_for(post_url, purpose="metadata") if post_url else None
-        print(f"Post page for {post_url}", flush=True)
         post_allowed = bool(post_page) or (
             public_http_url(post_url) and not is_factcheck_url(post_url)
             and _url_key(post_url) in failed
@@ -500,7 +500,6 @@ def collect_evidence(payload, components, media, store, errors):
             if post_url not in archive_urls:
                 archive_urls.insert(0, post_url)
             uploader_name, uploader_profile = extract_uploader_from_url(post_url)
-            print(f"Extracted uploader from URL: {uploader_name}, {uploader_profile}", flush=True)
             uploader_metadata = {
                 field: value
                 for field, value in (
@@ -510,7 +509,6 @@ def collect_evidence(payload, components, media, store, errors):
                 if value
             }
             metadata_url = post_page["final_url"] if post_page else post_url
-            print(f"Extracting metadata from {metadata_url}", flush=True)
             try:
                 extraction = extract_media(
                     metadata_url,
@@ -591,6 +589,7 @@ def collect_evidence(payload, components, media, store, errors):
             )
 
         for query in build_queries(payload, components, media):
+            attempts["web"] = 0  # every text query gets its own page budget
             try:
                 results = search(session, query)
             except (ImportError, StopRun):

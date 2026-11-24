@@ -54,8 +54,9 @@ def _verify_record(
             # Never fall back to fresh retrieval: compared runs must judge identical evidence.
             return input_error_result(error, stage)
         if pillars_dir is None:
-            # --reuse-evidence on a pillar snapshot still reruns the pillar agents.
-            snapshot.pop("component_results", None)
+            if "component_results" in snapshot:
+                # A pillar snapshot also holds the geocoder results and pillar errors of its run.
+                return input_error_result("Use an evidence/ folder with --reuse-evidence", stage)
         elif "component_results" not in snapshot:
             return input_error_result("Snapshot holds no pillar results", stage)
     return verify_claim(
@@ -111,6 +112,7 @@ def run_true_test(
         "records": [],
     }
     try:
+        runtime.load_text()  # a model or CUDA setup error stops the batch here
         for index, record in enumerate(items, 1):
             result_file = output_dir / "results" / (record + ".json")
             result = (

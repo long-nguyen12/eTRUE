@@ -24,7 +24,7 @@ VIDEO_EXTENSIONS = {
 
 def list_test_ids(dataset_root, limit=None, ids_file=None):
     root = Path(dataset_root).resolve()
-    file_set = root.parent / "test_set.txt"
+    file_set = root.parent / (root.name + "_set.txt")
     items = [
         line.strip()
         for line in file_set.read_text(encoding="utf-8-sig").splitlines()
@@ -44,7 +44,7 @@ def load_record(dataset_root, claim_id):
         data = json.load(handle)
     video = data.get("video_information") or {}
     payload = {"claim": data.get("claim")}
-    frame_dir = root.parent / "test_output" / claim_id
+    frame_dir = root.parent / (root.name + "_output") / claim_id
     frames = (
         sorted(
             (
@@ -62,9 +62,9 @@ def load_record(dataset_root, claim_id):
     if frames:
         payload["keyframes"] = [str(path.resolve()) for path in frames]
     else:
-        # test_video/<ID>.mp4, then a video inside test_video/<ID>/; otherwise the
+        # <split>_video/<ID>.mp4, then a video inside <split>_video/<ID>/; otherwise the
         # post URL (below) is downloaded instead.
-        video_dir = root.parent / "test_video"
+        video_dir = root.parent / (root.name + "_video")
         candidates = [video_dir / (claim_id + ".mp4")]
         if (video_dir / claim_id).is_dir():
             candidates += sorted(

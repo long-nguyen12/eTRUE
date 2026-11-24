@@ -139,8 +139,13 @@ def run_pillar(
                 path = pillar + "." + field
                 if not result["field_citations"].get(path):
                     result["field_citations"][path] = citations
-        for path, citations in result["field_citations"].items():
-            result["field_citations"][path] = _validate_citation_shape(citations)
+        # Unknown citation keys are dropped instead of failing the whole response.
+        paths = {pillar + "." + field for field in defaults}
+        result["field_citations"] = {
+            path: _validate_citation_shape(citations)
+            for path, citations in result["field_citations"].items()
+            if path in paths
+        }
     if isinstance(result.get("assessments"), dict) and pillar in result["assessments"]:
         _validate_assessment(result["assessments"][pillar], applicable)
     if pillar == "provenance":
@@ -206,6 +211,7 @@ PILLAR_PROMPTS = {
     ),
     "source": (
         "Determine the current uploader and the original creator, publisher, or broadcaster separately.\n"
+        "- The claimed source is component.attribution; compare it with original_source_name for source_mismatch.\n"
         "- platform_metadata may support uploader_name and uploader-related facts.\n"
         "- platform_metadata does not prove the original creator.\n"
         "- original_source_name and source_type require retrieved_page evidence about this footage or source.\n"

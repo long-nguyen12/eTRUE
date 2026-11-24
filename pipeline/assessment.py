@@ -384,6 +384,8 @@ def analyze_component(component, store, runtime, errors, media_reference=None):
         store.items, key=lambda e: (priorities.get(e["type"], 4), not e.get("verified"))
     ))
     for pillar in PILLAR_PROMPTS:
+        if not applicable[pillar]:
+            continue  # a not_applicable pillar's output never reaches the verdict
         try:
             raw = run_pillar(
                 runtime,
@@ -563,14 +565,8 @@ def _verdict_is_grounded(label, results):
 
 
 def _verdict_citations(citations, evidence, pillar):
-    independent = validate_citations(
-        citations, _fact_evidence(evidence, pillar), decisive=True
-    )
-    if pillar not in {"core", "location"}:
-        return independent
-    return independent + validate_citations(
-        citations, [e for e in evidence if e["type"] == "keyframe_analysis"]
-    )
+    # Keyframe observations are the vision model's own output, so they never decide a finding.
+    return validate_citations(citations, _fact_evidence(evidence, pillar), decisive=True)
 
 
 def _decision_citations(result, evidence):
@@ -777,10 +773,10 @@ def predict_verdict(
         templates.append(
             {
                 "component_id": result["component_id"],
-                "verdict": "NEI",
-                "explanation": "Explain the reviewed decision.",
-                "provenance_required": True,
                 "assessment_reviews": reviews,
+                "provenance_required": False,
+                "explanation": "Explain the reviewed decision.",
+                "verdict": "TRUE | FALSE | NEI",
             }
         )
     data = {
@@ -803,11 +799,13 @@ def predict_verdict(
             for e in store.items
             if e["id"] in quoted_evidence
         },
+        # The model writes keys in this order, so each verdict comes after its reviews and
+        # explanation; the placeholder is not a valid label, so an echoed template fails validation.
         "response_template": {
-            "verdict": "NEI",
-            "explanation": "Explain the reviewed overall decision.",
-            "open_questions": [],
             "component_verdicts": templates,
+            "explanation": "Explain the reviewed overall decision.",
+            "verdict": "TRUE | FALSE | NEI",
+            "open_questions": [],
         },
     }
     instructions = """
@@ -866,8 +864,7 @@ You are verdict_agent. Return only a valid JSON object matching response_templat
 # Verdict policy
 - Return TRUE, FALSE, or NEI using label_composition and the importance of assertions.
 - Never decide by vote counts.
-- TRUE requires an established core and no unresolved material unknowns.
-- TRUE may include minor errors only if they are clearly explained as minor.
+- TRUE requires an established core and no unresolved unknowns.
 - FALSE requires material false assertions or a wrong caption grounded by refuting evidence.
 - Missing or conflicting material facts mean NEI.
 - Explain minor versus material errors when relevant.
@@ -930,18 +927,15 @@ You are verdict_agent. Return only a valid JSON object matching response_templat
             if assessment["status"] != "not_applicable"
         }
         reviews = decision["assessment_reviews"]
-        if set(reviews) != needed:
-            raise ValueError(
-                "Assessment reviews do not match required_reviews for "
-                + result["component_id"]
-            )
         result["provenance_required"] = decision["provenance_required"]
         component_corrected = False
         for pillar in needed:
-            review = reviews[pillar]
+            review = reviews.get(pillar)
             assessment = assessments[pillar]
             review_error = invalid_reviews.get((result["component_id"], pillar))
-            if assessment["status"] in {"supported", "refuted"} and review[
+            if review is None:
+                review_error = "Missing review"
+            elif assessment["status"] in {"supported", "refuted"} and review[
                 "status"
             ] not in {
                 assessment["status"],

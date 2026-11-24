@@ -13,11 +13,10 @@ from .runtime import QwenRuntime
 
 DIMENSIONS = ("subject", "action", "time", "location", "attribution", "context")
 NORMALIZE_PROMPT = """Extract assertions from the supplied claim. Output only JSON with exactly this shape:
-{"normalized_claim":"","claim_components":[{"text":"","subject":null,"action":null,"time":null,"location":null,"attribution":null,"context":null}]}
+{"claim_components":[{"text":"","subject":null,"action":null,"time":null,"location":null,"attribution":null,"context":null}]}
 
-Copy the entire claim into normalized_claim, changing whitespace only. Use one
-or more components covering every assertion; text must be an exact contiguous
-passage. Preserve language, negation, modality, quantifiers, uncertainty,
+Use one or more components covering every assertion; text must be an exact
+contiguous passage of the claim. Preserve language, negation, modality, quantifiers, uncertainty,
 attribution and temporal/causal/conditional relations. Split only independently
 meaningful clauses; keep collective actions and linked events together,
 including their relation in text and action.
@@ -26,7 +25,7 @@ Include all six dimensions as nonempty exact copied phrases or null if unstated.
 subject: actor/experiencer; action: asserted act/state with qualifications;
 time: stated calendar date, clock time or period, never inferred capture time
 or an event-only "when" link; location: stated physical event site, not objects;
-attribution: named speaker/source; context: stated framing/purpose, not event
+attribution: named creator or publisher of the video, never a quoted speaker; context: stated framing/purpose, not event
 relations. Do not paraphrase, add facts or resolve ambiguity. No extra keys,
 Markdown or explanation.
 """
@@ -61,13 +60,8 @@ def validate_payload(payload, base_dir=None):
 
 def _normalize_claim(runtime, claim):
     raw = runtime.generate(NORMALIZE_PROMPT, {"claim": claim}, max_new_tokens=2048)
-    raw = validate_output(ClaimNormalizationOutput, raw)
-    normalized = raw["normalized_claim"]
-    components = raw["claim_components"]
-    expected = " ".join(claim.split())
-    if " ".join(normalized.split()) != expected:
-        raise ValueError("normalized_claim must preserve the claim exactly apart from whitespace")
-    normalized = expected
+    components = validate_output(ClaimNormalizationOutput, raw)["claim_components"]
+    normalized = " ".join(claim.split())
     output = []
     for index, component in enumerate(components, 1):
         text = " ".join(component["text"].split())

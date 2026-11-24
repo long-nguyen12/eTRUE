@@ -89,6 +89,7 @@ def main(argv=None):
         raise
     except Exception as error:
         print(f"Error: {error}")
+        raise SystemExit(1)
     finally:
         configure_cache(None)
 
