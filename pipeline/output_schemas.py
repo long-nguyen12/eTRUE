@@ -156,6 +156,49 @@ class VerdictOutput(OutputModel):
     component_verdicts: Annotated[list[ComponentVerdict], Field(min_length=1)]
 
 
+def verdict_request_schema(required_reviews: dict[str, list[str]]) -> dict:
+    """JSON schema that constrains one verdict request on llama-server.
+
+    Unlike VerdictOutput, it fixes each component ID and its review keys, and orders keys
+    like the response template so every label is generated after its reviews and explanation.
+    """
+    schema = VerdictOutput.model_json_schema()
+    defs, top = schema["$defs"], schema["properties"]
+    component = defs.pop("ComponentVerdict")["properties"]
+    entries = []
+    for component_id, reviews in required_reviews.items():
+        properties = {
+            "component_id": {"const": component_id},
+            "assessment_reviews": {
+                "type": "object",
+                "properties": {r: {"$ref": "#/$defs/ApplicableAssessment"} for r in reviews},
+                "required": list(reviews),
+                "additionalProperties": False,
+            },
+            "provenance_required": {"type": "boolean"},
+            "explanation": component["explanation"],
+            "verdict": component["verdict"],
+        }
+        entries.append({
+            "type": "object", "properties": properties,
+            "required": list(properties), "additionalProperties": False,
+        })
+    properties = {
+        # llama.cpp reads prefixItems as a fixed-length tuple, one entry per component.
+        "component_verdicts": {
+            "type": "array", "prefixItems": entries,
+            "minItems": len(entries), "maxItems": len(entries),
+        },
+        "explanation": top["explanation"],
+        "verdict": top["verdict"],
+        "open_questions": top["open_questions"],
+    }
+    return {
+        "$defs": defs, "type": "object", "properties": properties,
+        "required": list(properties), "additionalProperties": False,
+    }
+
+
 def _validation_message(model, error):
     errors = error.errors(include_input=False, include_url=False)
     details = []

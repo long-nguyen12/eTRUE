@@ -58,7 +58,7 @@ def validate_payload(payload, base_dir=None):
     return clean
 
 
-def _normalize_claim(runtime, claim):
+def _normalize_claim(runtime, claim, errors):
     raw = runtime.generate(
         NORMALIZE_PROMPT, {"claim": claim}, max_new_tokens=2048, output_model=ClaimNormalizationOutput
     )
@@ -77,7 +77,13 @@ def _normalize_claim(runtime, claim):
                 value = " ".join(value.split())
                 # Letter case may differ, e.g. subject "the FBI" from a claim starting "The FBI".
                 if value.casefold() not in folded:
-                    raise ValueError("Claim dimension " + dimension + " must be copied from the claim")
+                    # A paraphrased dimension is dropped; the component itself is still checked.
+                    errors.append({
+                        "stage": "normalize",
+                        "component_id": row["id"],
+                        "message": "Claim dimension " + dimension + " was not copied from the claim; set to null",
+                    })
+                    value = None
             row[dimension] = value
         output.append(row)
     return normalized, output
@@ -184,7 +190,7 @@ def verify_claim(
         else:
             result["evidence_model"] = runtime.model_name
             stage = "normalize"
-            normalized, components = _normalize_claim(runtime, payload["claim"])
+            normalized, components = _normalize_claim(runtime, payload["claim"], errors)
             result.update(normalized_claim=normalized, claim_components=components)
             stage = "media"
             if (

@@ -26,7 +26,9 @@ from utils.schema import empty_verification
 
 from .agents import PILLAR_PROMPTS, _validate_assessment, run_pillar
 from .evidence import canonical_source, normalized_text, validate_citations
-from .output_schemas import ApplicableAssessment, VerdictOutput, validate_output
+from .output_schemas import (
+    ApplicableAssessment, VerdictOutput, validate_output, verdict_request_schema,
+)
 from .text import plain_explanation
 
 ENUMS = {
@@ -80,6 +82,7 @@ RULES = """
 - Use these statuses: supported, refuted, unknown, not_applicable.
 - supported requires citations directly establishing the assessed assertion; core must cover the subject, action, and every asserted qualifier.
 - refuted requires citations that directly establish an incompatible fact.
+- supporting_citations holds quotes that agree with the assessed assertion; refuting_citations holds quotes that contradict it, so refuted needs refuting_citations.
 - Nonmention is not refutation.
 - Topic overlap is insufficient.
 - Absence from partial frames is not refutation.
@@ -850,6 +853,7 @@ You are verdict_agent. Return only a valid JSON object matching response_templat
 - Never reverse a known supported or refuted finding.
 - supported quotes must establish the assessed assertion; core must cover the subject, action, and every asserted qualifier. Generic topic overlap cannot establish a specific place, date, identity, or this footage.
 - Resolve unknown findings only with directly grounding quotes.
+- supporting_citations holds quotes that agree with the assessed assertion; refuting_citations holds quotes that contradict it, so refuted needs refuting_citations.
 - Each review must contain status, explanation, supporting_citations, and refuting_citations.
 - Every citation must be:
   {"evidence_id": "...", "quote": "exact observation excerpt"}
@@ -884,8 +888,9 @@ You are verdict_agent. Return only a valid JSON object matching response_templat
 """
     review_count = sum(len(p["required_reviews"]) for p in packets)
     output_tokens = min(4096, max(2048, 512 + 256 * len(results) + 128 * review_count))
+    schema = verdict_request_schema({p["component_id"]: p["required_reviews"] for p in packets})
     raw = runtime.generate(
-        instructions, deepcopy(data), max_new_tokens=output_tokens, output_model=VerdictOutput
+        instructions, deepcopy(data), max_new_tokens=output_tokens, output_model=schema
     )
     raw, invalid_reviews = _validate_verdict_reviews(raw, results)
     available_evidence = {

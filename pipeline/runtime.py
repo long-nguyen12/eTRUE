@@ -164,7 +164,7 @@ class QwenRuntime:
 
     def _generate(self, inputs, decoder, max_new_tokens, output_model=None):
         if self.url:
-            schema = output_model.model_json_schema() if output_model else None
+            schema = output_model.model_json_schema() if isinstance(output_model, type) else output_model
             decoded, count = complete(self.url, inputs["input_ids"][0].tolist(), max_new_tokens, schema)
             return _parse_output(decoded, count, max_new_tokens)
         inputs = inputs.to(self.device)
@@ -186,8 +186,8 @@ class QwenRuntime:
         return _parse_output(decoded, len(tokens), max_new_tokens)
 
     def generate(self, instructions: str, data: dict, max_new_tokens=1024, output_model=None) -> dict:
-        # output_model is the Pydantic schema the caller validates against. llama-server constrains
-        # generation to it; the transformers path ignores it.
+        # output_model is the Pydantic model the caller validates against, or a JSON schema dict
+        # built for this request. llama-server constrains generation to it; transformers ignores it.
         inputs = self._fit_prompt(instructions, data, max_new_tokens)
         return self._generate(inputs, self.tokenizer, max_new_tokens, output_model)
 
