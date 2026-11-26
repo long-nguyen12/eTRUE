@@ -142,8 +142,10 @@ def transcribe_record(record, sidecar, model_cache=None):
     if not transcript:
         results["asr"] = {"status": "no_speech", **summary}
         return
+    # A very long transcript is cut rather than discarded with the transcription work.
     if len(transcript) > MAX_TRANSCRIPT_CHARACTERS:
-        raise RuntimeError("The generated transcript exceeds the supported 200,000 characters.")
+        transcript = transcript[:MAX_TRANSCRIPT_CHARACTERS]
+        summary["truncated"] = True
 
     video["video_transcript"] = transcript
     video["transcript_status"] = "generated"

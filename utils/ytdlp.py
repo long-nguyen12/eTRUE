@@ -10,8 +10,6 @@ def cookie_file_from_env():
     if not value:
         return None
     path = Path(value).expanduser()
-    if not path.is_file():
-        raise FileNotFoundError("YTDLP_COOKIE_FILE does not point to a readable file")
     try:
         with path.open("rb"):
             pass

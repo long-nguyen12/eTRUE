@@ -162,11 +162,7 @@ class QwenRuntime:
         self.last_evidence_ids = _evidence_ids(selected.get("evidence", []))
         return inputs
 
-    def _generate(self, inputs, decoder, max_new_tokens, output_model=None):
-        if self.url:
-            schema = output_model.model_json_schema() if isinstance(output_model, type) else output_model
-            decoded, count = complete(self.url, inputs["input_ids"][0].tolist(), max_new_tokens, schema)
-            return _parse_output(decoded, count, max_new_tokens)
+    def _generate(self, inputs, decoder, max_new_tokens):
         inputs = inputs.to(self.device)
         tokenizer = decoder.tokenizer if hasattr(decoder, "tokenizer") else decoder
         eos_id = tokenizer.eos_token_id
@@ -189,7 +185,11 @@ class QwenRuntime:
         # output_model is the Pydantic model the caller validates against, or a JSON schema dict
         # built for this request. llama-server constrains generation to it; transformers ignores it.
         inputs = self._fit_prompt(instructions, data, max_new_tokens)
-        return self._generate(inputs, self.tokenizer, max_new_tokens, output_model)
+        if self.url:
+            schema = output_model.model_json_schema() if isinstance(output_model, type) else output_model
+            output = complete(self.url, inputs["input_ids"][0].tolist(), max_new_tokens, schema)
+            return _parse_output(*output, max_new_tokens)
+        return self._generate(inputs, self.tokenizer, max_new_tokens)
 
     def analyze_frames(self, frames: list[Path]) -> dict:
         selected = evenly_spaced(list(frames), 4)
@@ -206,12 +206,6 @@ class QwenRuntime:
             from transformers import AutoProcessor
 
             self._load_model(self.model_name)
-            if self.processor is None and not self.url:
-                self.processor = AutoProcessor.from_pretrained(
-                    self.model_name,
-                    cache_dir=str(self.model_cache),
-                    max_pixels=1280 * 28 * 28,
-                )
             for frame in selected:
                 with Image.open(frame) as image:
                     images.append(image.convert("RGB").copy())
@@ -228,6 +222,12 @@ class QwenRuntime:
             if self.url:
                 raw = _parse_output(*chat(self.url, messages, 512), 512)
             else:
+                if self.processor is None:
+                    self.processor = AutoProcessor.from_pretrained(
+                        self.model_name,
+                        cache_dir=str(self.model_cache),
+                        max_pixels=1280 * 28 * 28,
+                    )
                 inputs = self.processor.apply_chat_template(
                     messages,
                     tokenize=True,

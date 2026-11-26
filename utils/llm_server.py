@@ -71,7 +71,8 @@ def _content_part(part):
     if part.get("type") != "image":
         return part
     buffer = io.BytesIO()
-    part["image"].save(buffer, format="PNG")
+    # PNG is lossless at any level; level 1 is several times faster than the default 6.
+    part["image"].save(buffer, format="PNG", compress_level=1)
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}}
 
