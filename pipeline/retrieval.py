@@ -14,7 +14,7 @@ from stages.search_clients import (
     select_keyframes,
     text_search,
 )
-from stages.web import extract_uploader_from_url, wayback_earliest
+from stages.web import wayback_earliest
 from utils.errors import StopRun
 from utils.json_ld import _date_value, json_ld_nodes, public_http_url
 from utils.media_metadata import CORE_METADATA_FIELDS, extract_media
@@ -101,14 +101,32 @@ def is_factcheck_url(url):
         return True
 
 
-def is_factcheck_text(value):
-    text = str(value or "")
+def _rates_claims(text):
+    # Rating language, or a named fact-checker's conclusion.
     return bool(
-        FACTCHECK_LABEL.search(text)
-        or RATING_MARKER.search(text)
+        RATING_MARKER.search(text)
         or FACTCHECK_ATTRIBUTION.search(text)
         or (FACTCHECK_CONCLUSION.search(text) and RATING_CUE.search(text))
     )
+
+
+def is_factcheck_text(value):
+    text = str(value or "")
+    return bool(FACTCHECK_LABEL.search(text)) or _rates_claims(text)
+
+
+def _allowed_url(url):
+    return public_http_url(url) and not is_factcheck_url(url)
+
+
+def _factcheck_publisher(*names):
+    for name in names:
+        if not name:
+            continue
+        url = name if public_http_url(name) else "https://" + name
+        if re.sub(r"[^a-z0-9]", "", name.lower()) in FACTCHECK_HANDLES or is_factcheck_url(url):
+            return True
+    return False
 
 
 def _page_content(soup, title, description):
@@ -195,55 +213,65 @@ def _error(errors, stage, error):
     errors.append({"stage": stage, "message": message})
 
 
-def inspect_page(session, url, *, require_body=True):
-    if not public_http_url(url) or is_factcheck_url(url):
-        return None
+def _download_html(session, url):
+    # The page and its final URL; None for a redirect to a screened URL, non-HTML or over 5 MB.
     response = session.get(url, timeout=20, allow_redirects=True, stream=True)
     try:
         response.raise_for_status()
         final_url = getattr(response, "url", None) or url
-        redirects = [
-            getattr(item, "url", "") for item in getattr(response, "history", [])
-        ]
-        if any(
-            not public_http_url(item) or is_factcheck_url(item)
-            for item in redirects + [final_url]
-        ):
+        redirects = [getattr(item, "url", "") for item in getattr(response, "history", [])]
+        if not all(_allowed_url(item) for item in redirects + [final_url]):
             return None
         content_type = (response.headers.get("Content-Type") or "").lower()
-        if (
-            content_type
-            and "html" not in content_type
-            and "text/plain" not in content_type
-        ):
+        if content_type and "html" not in content_type and "text/plain" not in content_type:
             return None
         content = bytearray()
         for chunk in response.iter_content(chunk_size=65536):
             content.extend(chunk)
-            # 5 MB: YouTube watch pages are about 1.3 MB.
+            # YouTube watch pages are about 1.3 MB; an incomplete page cannot be screened.
             if len(content) >= 5000000:
-                break
-        # An incomplete page cannot be screened for markup later in the document.
-        if len(content) >= 5000000:
-            return None
-        html = bytes(content).decode(
-            getattr(response, "encoding", None) or "utf-8", errors="replace"
-        )
+                return None
+        html = bytes(content).decode(getattr(response, "encoding", None) or "utf-8", errors="replace")
     finally:
         response.close()
+    return html, final_url
 
+
+def _json_ld(soup):
+    # Structured-data nodes; None when any is ClaimReview markup, even malformed.
+    nodes = []
+    for script in soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.I)}):
+        try:
+            structured = json.loads(script.string or script.get_text())
+        except (TypeError, ValueError):
+            if re.search(r"ClaimReview", script.get_text(), re.I):
+                return None
+            continue
+        for node in json_ld_nodes(structured):
+            types = node.get("@type") or []
+            types = [types] if isinstance(types, str) else types
+            if any(str(value).rsplit("/", 1)[-1].rsplit(":", 1)[-1].lower() == "claimreview" for value in types):
+                return None
+            nodes.append(node)
+    return nodes
+
+
+def inspect_page(session, url, *, require_body=True):
+    if not _allowed_url(url):
+        return None
+    downloaded = _download_html(session, url)
+    if downloaded is None:
+        return None
+    html, final_url = downloaded
     soup = BeautifulSoup(html, "html.parser")
     canonical_tag = soup.find("link", rel=lambda value: value and "canonical" in value)
     canonical_url = (
-        urljoin(final_url, canonical_tag.get("href"))
-        if canonical_tag and canonical_tag.get("href")
-        else final_url
+        urljoin(final_url, canonical_tag.get("href")) if canonical_tag and canonical_tag.get("href") else final_url
     )
     og_url = soup.find("meta", attrs={"property": "og:url"})
-    source_urls = [canonical_url]
-    if og_url and og_url.get("content"):
-        source_urls.append(urljoin(final_url, og_url["content"]))
-    if any(not public_http_url(item) or is_factcheck_url(item) for item in source_urls):
+    source_urls = [canonical_url] + ([urljoin(final_url, og_url["content"])] if og_url and og_url.get("content") else [])
+    nodes = _json_ld(soup)
+    if nodes is None or not all(_allowed_url(item) for item in source_urls):
         return None
 
     def meta(*names):
@@ -255,79 +283,36 @@ def inspect_page(session, url, *, require_body=True):
         return None
 
     title_node = soup.find("title")
-    title = meta("og:title", "twitter:title") or _clean(
-        title_node.get_text(" ", strip=True) if title_node else "", 1000
-    )
+    title = meta("og:title", "twitter:title") or _clean(title_node.get_text(" ", strip=True) if title_node else "", 1000)
+    description = meta("og:description", "description", "twitter:description")
+    site_name = meta("og:site_name")
+    author = meta("author", "article:author")
+    published_at = _date_value(meta("article:published_time", "datePublished", "uploadDate", "date", "pubdate"))
+    for node in nodes:
+        published_at = published_at or _date_value(node.get("datePublished") or node.get("uploadDate"))
+        node_author = node.get("author")
+        if not author and isinstance(node_author, str):
+            author = _clean(node_author)
+        elif not author and isinstance(node_author, dict):
+            author = _clean(node_author.get("name")) or None
     # Site menus and footers often link a "Fact Check" section; that does not make the page one.
     headers = " ".join(
-        tag.get_text(" ", strip=True)
-        for tag in soup.find_all(["h1", "h2"])
-        if not tag.find_parent(["nav", "footer"])
+        tag.get_text(" ", strip=True) for tag in soup.find_all(["h1", "h2"]) if not tag.find_parent(["nav", "footer"])
     )
-    if is_factcheck_text(title + " " + headers):
-        return None
     access_challenge = re.search(
-        r"access denied|captcha|just a moment|attention required|sign in to continue",
-        title,
-        re.I,
+        r"access denied|captcha|just a moment|attention required|sign in to continue", title, re.I
     )
-    if access_challenge and require_body:
-        return None
-    published_at = _date_value(
-        meta("article:published_time", "datePublished", "uploadDate", "date", "pubdate")
-    )
-    author = meta("author", "article:author")
-    site_name = meta("og:site_name")
-    for script in soup.find_all(
-        "script", attrs={"type": re.compile(r"ld\+json", re.I)}
-    ):
-        try:
-            structured = json.loads(script.string or script.get_text())
-        except (TypeError, ValueError):
-            # Also reject malformed ClaimReview markup rather than losing the filter.
-            if re.search(r"ClaimReview", script.get_text(), re.I):
-                return None
-            continue
-        for node in json_ld_nodes(structured):
-            types = node.get("@type") or []
-            types = [types] if isinstance(types, str) else types
-            if any(
-                str(value).rsplit("/", 1)[-1].rsplit(":", 1)[-1].lower()
-                == "claimreview"
-                for value in types
-            ):
-                return None
-            published_at = published_at or _date_value(
-                node.get("datePublished") or node.get("uploadDate")
-            )
-            node_author = node.get("author")
-            if not author and isinstance(node_author, str):
-                author = _clean(node_author)
-            elif not author and isinstance(node_author, dict):
-                author = _clean(node_author.get("name")) or None
-    description = meta("og:description", "description", "twitter:description")
-    if is_factcheck_text(description):
-        return None
-    for publisher in (site_name, author, meta("article:author")):
-        if publisher:
-            publisher_url = publisher if public_http_url(publisher) else "https://" + publisher
-            if (
-                re.sub(r"[^a-z0-9]", "", publisher.lower()) in FACTCHECK_HANDLES
-                or is_factcheck_url(publisher_url)
-            ):
-                return None
-    for tag in soup.find_all(
-        ["script", "style", "noscript", "nav", "footer", "header", "form"]
-    ):
-        tag.decompose()
-    # News pages often mention "fact check" in passing; in the page body, reject only
-    # rating language and named fact-checkers' conclusions.
-    page_text = soup.get_text(" ", strip=True)
     if (
-        RATING_MARKER.search(page_text)
-        or FACTCHECK_ATTRIBUTION.search(page_text)
-        or (FACTCHECK_CONCLUSION.search(page_text) and RATING_CUE.search(page_text))
+        is_factcheck_text(title + " " + headers)
+        or is_factcheck_text(description)
+        or _factcheck_publisher(site_name, author, meta("article:author"))
+        or (access_challenge and require_body)
     ):
+        return None
+    for tag in soup.find_all(["script", "style", "noscript", "nav", "footer", "header", "form"]):
+        tag.decompose()
+    # News pages often mention "fact check" in passing; in the body only rating language counts.
+    if _rates_claims(soup.get_text(" ", strip=True)):
         return None
     body_text = _page_content(soup, title, description)
     body = _clean(body_text) if not access_challenge and _meaningful_body(body_text, title) else ""
@@ -344,52 +329,36 @@ def inspect_page(session, url, *, require_body=True):
         "published_at": published_at,
         "author": author,
         "site_name": site_name,
-        "raw_html": html,
     }
 
 
-class _ReplayResponse:
-    def __init__(self, page):
-        self.url = page["final_url"]
-        self.content = page["raw_html"].encode("utf-8")
-        self.encoding = "utf-8"
-        self.headers = {"Content-Type": "text/html; charset=utf-8"}
-
-    def raise_for_status(self):
-        pass
-
-    def iter_content(self, chunk_size):
-        yield self.content
-
-    def close(self):
-        pass
-
-
-class _MetadataSession:
-    def __init__(self, page):
-        self.page = page or {}
-        from utils.social_url import normalize_social_url
-
-        allowed = set()
-        for key in ("final_url", "canonical_url", "original_url"):
-            val = self.page.get(key)
-            if val:
-                allowed.add(_url_key(val))
-                normalized = normalize_social_url(val).get("url")
-                if normalized:
-                    allowed.add(_url_key(normalized))
-        self.allowed = allowed
-
-    def get(self, url, **kwargs):
-        from utils.social_url import normalize_social_url
-
-        normalized = normalize_social_url(url).get("url") or url
-        if (
-            _url_key(url) not in self.allowed
-            and _url_key(normalized) not in self.allowed
-        ):
-            raise ValueError("Metadata requested an unscreened URL")
-        return _ReplayResponse(self.page)
+def _platform_metadata(post_url, session, errors):
+    # yt-dlp metadata of the requested post (HTML when yt-dlp has none), screened like a page.
+    try:
+        extraction = extract_media(post_url, session, cookie_file=cookie_file_from_env())
+    except ImportError:
+        raise
+    except Exception as error:
+        _error(errors, "retrieval.metadata", error)
+        return None
+    for error in extraction.get("errors") or []:
+        _error(errors, "retrieval.metadata", error.get("message", "Metadata retrieval failed"))
+    sources = extraction.get("field_sources") or {}
+    raw = extraction.get("metadata") or {}
+    metadata = {
+        field: raw[field] for field in CORE_METADATA_FIELDS
+        # A name guessed from the URL is not platform metadata.
+        if raw.get(field) and sources.get(field) != "url_pattern"
+    }
+    if (
+        not metadata
+        or not all(_allowed_url(raw[field]) for field in ("canonical_url", "webpage_url") if raw.get(field))
+        or is_factcheck_url(metadata.get("uploader_profile"))
+        or _factcheck_publisher(str(metadata.get("uploader_name") or ""))
+        or is_factcheck_text(" ".join(str(value) for value in metadata.values()))
+    ):
+        return None
+    return metadata, {field: sources[field] for field in metadata if field in sources}
 
 
 def build_queries(payload, components, media):
@@ -433,13 +402,12 @@ def collect_evidence(payload, components, media, store, errors):
     session.headers["User-Agent"] = "eTRUE-verification/1.0"
     pages = {}
     inspected = set()
-    failed = set()
     attempts = {"metadata": 0, "web": 0, "social": 0, "image": 0}
     limits = {"metadata": 4, "web": 3, "social": 4, "image": 4}
     archive_urls = []
 
     def page_for(url, *, purpose="web"):
-        if not public_http_url(url) or is_factcheck_url(url):
+        if not _allowed_url(url):
             return None
         key = _url_key(url)
         if key in inspected:
@@ -453,7 +421,6 @@ def collect_evidence(payload, components, media, store, errors):
         except ImportError:
             raise
         except Exception as error:
-            failed.add(key)
             _error(errors, "retrieval.page", error)
             return None
         if not page:
@@ -490,103 +457,22 @@ def collect_evidence(payload, components, media, store, errors):
 
     try:
         post_url = payload.get("post_url")
-        post_page = page_for(post_url, purpose="metadata") if post_url else None
-        post_allowed = bool(post_page) or (
-            public_http_url(post_url) and not is_factcheck_url(post_url)
-            and _url_key(post_url) in failed
-        )
-        uploader_metadata = {}
-        if post_allowed:
-            if post_url not in archive_urls:
-                archive_urls.insert(0, post_url)
-            uploader_name, uploader_profile = extract_uploader_from_url(post_url)
-            uploader_metadata = {
-                field: value
-                for field, value in (
-                    ("uploader_name", uploader_name),
-                    ("uploader_profile", uploader_profile),
+        if post_url and _allowed_url(post_url):
+            archive_urls.insert(0, post_url)
+            page_for(post_url, purpose="metadata")
+            found = _platform_metadata(post_url, session, errors)
+            if found:
+                metadata, field_sources = found
+                store.add(
+                    "platform_metadata",
+                    post_url,
+                    json.dumps(metadata, ensure_ascii=False),
+                    method="platform_metadata",
+                    verified=True,
+                    metadata=metadata,
+                    field_sources=field_sources,
+                    requested_url=post_url,
                 )
-                if value
-            }
-            metadata_url = post_page["final_url"] if post_page else post_url
-            try:
-                extraction = extract_media(
-                    metadata_url,
-                    _MetadataSession(post_page),
-                    cookie_file=cookie_file_from_env(),
-                )
-                metadata = dict(extraction.get("metadata") or {})
-                field_sources = dict(extraction.get("field_sources") or {})
-                acquired_metadata = any(
-                    metadata.get(field) and field_sources.get(field) != "url_pattern"
-                    for field in CORE_METADATA_FIELDS
-                )
-                for field, value in uploader_metadata.items():
-                    if value and not metadata.get(field):
-                        metadata[field] = value
-                        field_sources[field] = "url_pattern"
-                targets = [
-                    metadata.get(field)
-                    for field in ("canonical_url", "webpage_url", "final_url")
-                    if metadata.get(field)
-                ]
-                cleared = bool(post_page) and all(
-                    public_http_url(url) and not is_factcheck_url(url)
-                    and page_for(url, purpose="metadata")
-                    for url in targets
-                )
-                safe_metadata = {
-                    field: metadata[field]
-                    for field in CORE_METADATA_FIELDS
-                    if metadata.get(field)
-                }
-                uploader = str(metadata.get("uploader_name") or "")
-                uploader_url = uploader if public_http_url(uploader) else "https://" + uploader
-                if (
-                    cleared
-                    and acquired_metadata
-                    and safe_metadata
-                    and not is_factcheck_url(metadata.get("uploader_profile"))
-                    and not is_factcheck_url(uploader_url)
-                    and re.sub(r"[^a-z0-9]", "", uploader.lower()) not in FACTCHECK_HANDLES
-                    and not is_factcheck_text(
-                        " ".join(str(value) for value in safe_metadata.values())
-                    )
-                ):
-                    store.add(
-                        "platform_metadata",
-                        post_page["source"],
-                        json.dumps(safe_metadata, ensure_ascii=False),
-                        method="platform_metadata",
-                        verified=True,
-                        metadata=safe_metadata,
-                        field_sources=field_sources,
-                        requested_url=post_url,
-                        final_url=post_page["final_url"],
-                        canonical_url=post_page["canonical_url"],
-                    )
-                    uploader_metadata = {}
-                for error in extraction.get("errors") or []:
-                    _error(
-                        errors,
-                        "retrieval.metadata",
-                        error.get("message", "Metadata retrieval failed"),
-                    )
-            except ImportError:
-                raise
-            except Exception as error:
-                _error(errors, "retrieval.metadata", error)
-        if uploader_metadata:
-            store.add(
-                "uploader_url_pattern",
-                post_url,
-                json.dumps(uploader_metadata, ensure_ascii=False),
-                method="url_pattern",
-                verified=False,
-                metadata=uploader_metadata,
-                field_sources={field: "url_pattern" for field in uploader_metadata},
-                requested_url=post_url,
-            )
 
         for query in build_queries(payload, components, media):
             attempts["web"] = 0  # every text query gets its own page budget
@@ -647,7 +533,7 @@ def collect_evidence(payload, components, media, store, errors):
                             image_urls=[
                                 url
                                 for url in item.get("image_urls") or []
-                                if public_http_url(url) and not is_factcheck_url(url)
+                                if _allowed_url(url)
                             ],
                         )
             except ImportError:
@@ -664,11 +550,7 @@ def collect_evidence(payload, components, media, store, errors):
         for url in archive_urls[:5]:
             try:
                 archive = wayback_earliest(url, session)
-                if (
-                    archive
-                    and public_http_url(archive.get("url"))
-                    and not is_factcheck_url(archive["url"])
-                ):
+                if archive and _allowed_url(archive.get("url")):
                     store.add(
                         "archive_record",
                         archive["snapshot_url"],
