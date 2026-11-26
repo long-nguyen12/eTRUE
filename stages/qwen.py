@@ -2,6 +2,7 @@ import inspect
 import logging
 
 from stages import MODELS
+from utils.llm_server import chat, check_server, complete, server_url
 from utils.model_output import device_and_dtype, free_model_memory
 
 log = logging.getLogger("etrue")
@@ -23,10 +24,19 @@ def _chat_template(owner, messages, **kwargs):
 
 class QwenModel:
     def __init__(self, model_id):
+        self.model_id = model_id
+        self.url = server_url()
+        if self.url:
+            from transformers import AutoTokenizer
+
+            # Only the tokenizer is loaded; llama-server holds the weights.
+            self.tokenizer = AutoTokenizer.from_pretrained(model_id)
+            log.info("using llama-server %s with the %s tokenizer", check_server(self.url, self.tokenizer), model_id)
+            return
+
         import torch
         from transformers import AutoModelForMultimodalLM, AutoProcessor
 
-        self.model_id = model_id
         self.torch = torch
         self.device, dtype = device_and_dtype()
         log.info("loading %s on %s", model_id, self.device)
@@ -61,12 +71,19 @@ class QwenModel:
     def generate_text(self, prompts, max_new_tokens):
         if not prompts:
             return []
+        if self.url:
+            return [
+                complete(self.url, self.tokenizer(prompt, truncation=False)["input_ids"], max_new_tokens)[0]
+                for prompt in prompts
+            ]
         inputs = self.tokenizer(list(prompts), return_tensors="pt", padding=True, truncation=False)
         return self._generate(inputs, max_new_tokens)
 
     def generate_vision(self, conversations, max_new_tokens):
         if not conversations:
             return []
+        if self.url:
+            return [chat(self.url, conversation, max_new_tokens)[0] for conversation in conversations]
         # Newer transformers take processor options in processor_kwargs; older ones take them directly.
         parameters = inspect.signature(self.processor.apply_chat_template).parameters
         padding = {"processor_kwargs": {"padding": True}} if "processor_kwargs" in parameters else {"padding": True}

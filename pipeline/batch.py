@@ -113,6 +113,7 @@ def run_true_test(
     }
     try:
         runtime.load_text()  # a model or CUDA setup error stops the batch here
+        report["llm_server"] = runtime.server_model
         for index, record in enumerate(items, 1):
             result_file = output_dir / "results" / (record + ".json")
             result = (

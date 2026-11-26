@@ -1,0 +1,86 @@
+# Client for a local llama.cpp server (llama-server), enabled by ETRUE_LLM_URL. Text prompts are
+# rendered and tokenized with the Hugging Face tokenizer of the same model and sent as token IDs,
+# so the model sees the same prompt as on the transformers path.
+import base64
+import io
+import os
+
+import requests
+
+from utils.errors import StopRun
+
+TIMEOUT = 600
+# Greedy, as on the transformers path. The prompt cache is off because llama.cpp warns that it
+# can make results nondeterministic.
+GREEDY = {"temperature": 0, "top_k": 1, "seed": 0, "repeat_penalty": 1.0, "cache_prompt": False}
+
+
+def server_url():
+    return os.environ.get("ETRUE_LLM_URL", "").strip().rstrip("/") or None
+
+
+def _call(url, path, payload=None):
+    try:
+        if payload is None:
+            response = requests.get(url + path, timeout=30)
+        else:
+            response = requests.post(url + path, json=payload, timeout=TIMEOUT)
+    except requests.RequestException as error:
+        raise StopRun(f"llama-server at {url} is unreachable: {error}") from None
+    if response.status_code != 200:
+        raise RuntimeError(f"llama-server {path} returned {response.status_code}: {response.text[:300]}")
+    return response.json()
+
+
+def complete(url, token_ids, max_new_tokens):
+    data = _call(url, "/completion", {"prompt": list(token_ids), "n_predict": max_new_tokens, **GREEDY})
+    return data["content"], data.get("tokens_predicted", 0)
+
+
+def chat(url, messages, max_new_tokens):
+    # Images arrive as PIL images in the transformers message format.
+    converted = [
+        {
+            "role": message["role"],
+            "content": (
+                [_content_part(part) for part in message["content"]]
+                if isinstance(message["content"], list)
+                else message["content"]
+            ),
+        }
+        for message in messages
+    ]
+    data = _call(
+        url,
+        "/v1/chat/completions",
+        {
+            "messages": converted,
+            "max_tokens": max_new_tokens,
+            "chat_template_kwargs": {"enable_thinking": False},
+            **GREEDY,
+        },
+    )
+    return data["choices"][0]["message"]["content"], (data.get("usage") or {}).get("completion_tokens", 0)
+
+
+def _content_part(part):
+    if part.get("type") != "image":
+        return part
+    buffer = io.BytesIO()
+    part["image"].save(buffer, format="PNG")
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}}
+
+
+def check_server(url, tokenizer, min_context=None):
+    # Token IDs are only meaningful if the served model uses this tokenizer.
+    sample = "Video fact-check, 2026-11-26: Hà Nội, São Paulo, Москва."
+    expected = tokenizer(sample, add_special_tokens=False)["input_ids"]
+    served = _call(url, "/tokenize", {"content": sample, "add_special": False})["tokens"]
+    if served != expected:
+        raise StopRun(f"llama-server at {url} does not serve a model with the {tokenizer.name_or_path} tokenizer")
+    props = _call(url, "/props")
+    context = (props.get("default_generation_settings") or {}).get("n_ctx")
+    if min_context and context and context < min_context:
+        raise StopRun(f"llama-server context is {context} tokens; start it with -c {min_context} or more")
+    return props.get("model_path") or url
