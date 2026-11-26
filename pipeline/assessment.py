@@ -884,7 +884,9 @@ You are verdict_agent. Return only a valid JSON object matching response_templat
 """
     review_count = sum(len(p["required_reviews"]) for p in packets)
     output_tokens = min(4096, max(2048, 512 + 256 * len(results) + 128 * review_count))
-    raw = runtime.generate(instructions, deepcopy(data), max_new_tokens=output_tokens)
+    raw = runtime.generate(
+        instructions, deepcopy(data), max_new_tokens=output_tokens, output_model=VerdictOutput
+    )
     raw, invalid_reviews = _validate_verdict_reviews(raw, results)
     available_evidence = {
         e["id"]: {**e, "observation": "\n".join(quoted_evidence[e["id"]])}

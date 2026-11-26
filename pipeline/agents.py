@@ -108,6 +108,7 @@ def run_pillar(
             "response_template": deepcopy(example),
         },
         max_new_tokens=2048,
+        output_model=pillar_output_model(pillar),
     )
     if not isinstance(result, dict):
         raise ValueError("Pillar agent response must be an object")

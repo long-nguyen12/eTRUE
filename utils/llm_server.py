@@ -32,8 +32,12 @@ def _call(url, path, payload=None):
     return response.json()
 
 
-def complete(url, token_ids, max_new_tokens):
-    data = _call(url, "/completion", {"prompt": list(token_ids), "n_predict": max_new_tokens, **GREEDY})
+def complete(url, token_ids, max_new_tokens, json_schema=None):
+    payload = {"prompt": list(token_ids), "n_predict": max_new_tokens, **GREEDY}
+    if json_schema is not None:
+        # Grammar-constrained sampling: small quantized models otherwise break long JSON objects.
+        payload["json_schema"] = json_schema
+    data = _call(url, "/completion", payload)
     return data["content"], data.get("tokens_predicted", 0)
 
 

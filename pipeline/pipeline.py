@@ -59,9 +59,12 @@ def validate_payload(payload, base_dir=None):
 
 
 def _normalize_claim(runtime, claim):
-    raw = runtime.generate(NORMALIZE_PROMPT, {"claim": claim}, max_new_tokens=2048)
+    raw = runtime.generate(
+        NORMALIZE_PROMPT, {"claim": claim}, max_new_tokens=2048, output_model=ClaimNormalizationOutput
+    )
     components = validate_output(ClaimNormalizationOutput, raw)["claim_components"]
     normalized = " ".join(claim.split())
+    folded = normalized.casefold()
     output = []
     for index, component in enumerate(components, 1):
         text = " ".join(component["text"].split())
@@ -72,7 +75,8 @@ def _normalize_claim(runtime, claim):
             value = component[dimension]
             if value is not None:
                 value = " ".join(value.split())
-                if value not in normalized:
+                # Letter case may differ, e.g. subject "the FBI" from a claim starting "The FBI".
+                if value.casefold() not in folded:
                     raise ValueError("Claim dimension " + dimension + " must be copied from the claim")
             row[dimension] = value
         output.append(row)
