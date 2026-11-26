@@ -3,7 +3,6 @@ import json
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from utils.files import now
 
 
 def canonical_source(source):

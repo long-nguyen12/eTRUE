@@ -1,5 +1,4 @@
 import time
-from collections import Counter
 from pathlib import Path
 
 from stages.search_clients import text_search

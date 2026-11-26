@@ -1,5 +1,4 @@
 import json
-import re
 from pathlib import Path
 
 from utils.json_ld import public_http_url
