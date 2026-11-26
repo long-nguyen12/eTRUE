@@ -44,6 +44,7 @@ For each claim component, assess every key in its "assessments" template, then d
 - Nonmention, topic overlap and absence from frames never refute.
 - supporting_citations hold quotes that agree with the assertion; refuting_citations hold quotes that contradict it.
 - A citation is {"evidence_id": "...", "quote": "..."}; the quote is an exact substring of that item's observation.
+- Cite only retrieved_page items (for source, also platform_metadata). Other evidence is context, never a citation.
 - If quotes conflict, set unknown and keep both lists.
 
 # Verdict
@@ -75,7 +76,7 @@ def required_assessments(component, ablate=()):
 def _decisive_evidence(evidence, pillar):
     # Keyframe analysis is the vision model's own output, so it never decides a finding.
     allowed = {"retrieved_page", "platform_metadata"} if pillar == "source" else {"retrieved_page"}
-    return [e for e in evidence if e["type"] in allowed]
+    return [e for e in evidence if e["type"] in allowed and e.get("verified")]
 
 
 def _decisive_side(status):
@@ -199,10 +200,12 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
         },
     }
     count = sum(len(names) for names in required.values())
+    # With constrained decoding the agent can only cite evidence that may decide its assessment.
+    citable = {name: [e["id"] for e in _decisive_evidence(store.items, name)] for name in ("core", *PILLARS)}
     raw = runtime.generate(
         JUDGE_PROMPT, data,
         max_new_tokens=min(4096, max(2048, 512 + 256 * len(components) + 160 * count)),
-        output_model=verdict_request_schema(required),
+        output_model=verdict_request_schema(required, citable),
     )
     raw = validate_output(VerdictOutput, raw)
     decisions = {d["component_id"]: d for d in raw["component_verdicts"]}

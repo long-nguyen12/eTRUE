@@ -67,19 +67,42 @@ class VerdictOutput(OutputModel):
     component_verdicts: Annotated[list[ComponentVerdict], Field(min_length=1)]
 
 
-def verdict_request_schema(required: dict[str, list[str]]) -> dict:
-    # Unlike VerdictOutput, this fixes each component ID and its assessment keys for constrained
-    # decoding, ordered like the response template so every label follows its assessments.
+def verdict_request_schema(required: dict[str, list[str]], citable: dict[str, list[str]]) -> dict:
+    # Unlike VerdictOutput, this fixes for constrained decoding each component ID, its assessment
+    # keys and the evidence IDs each assessment may cite, ordered like the response template so
+    # every label follows its assessments.
     schema = VerdictOutput.model_json_schema()
     defs, top = schema["$defs"], schema["properties"]
-    component = defs.pop("ComponentVerdict")["properties"]
+    component, assessment = defs["ComponentVerdict"]["properties"], defs["Assessment"]["properties"]
+
+    def citations(ids):
+        if not ids:
+            return {"type": "array", "maxItems": 0}
+        citation = {
+            "type": "object",
+            "properties": {"evidence_id": {"enum": list(ids)}, "quote": {"type": "string", "minLength": 1}},
+            "required": ["evidence_id", "quote"],
+            "additionalProperties": False,
+        }
+        return {"type": "array", "items": citation}
+
+    def assessment_schema(name):
+        lists = citations(citable.get(name, []))
+        properties = {
+            "status": assessment["status"],
+            "explanation": assessment["explanation"],
+            "supporting_citations": lists,
+            "refuting_citations": lists,
+        }
+        return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
     entries = []
     for component_id, names in required.items():
         properties = {
             "component_id": {"const": component_id},
             "assessments": {
                 "type": "object",
-                "properties": {name: {"$ref": "#/$defs/Assessment"} for name in names},
+                "properties": {name: assessment_schema(name) for name in names},
                 "required": list(names),
                 "additionalProperties": False,
             },
@@ -101,10 +124,7 @@ def verdict_request_schema(required: dict[str, list[str]]) -> dict:
         "verdict": top["verdict"],
         "open_questions": top["open_questions"],
     }
-    return {
-        "$defs": defs, "type": "object", "properties": properties,
-        "required": list(properties), "additionalProperties": False,
-    }
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
 def _validation_message(model, error):
