@@ -12,44 +12,17 @@ from utils.model_output import enum_value
 from utils.text import containment_overlap, text_value_is_grounded
 
 
-TEXT_OUTPUT_FIELDS = {
-    "provenance_status",
-    "previous_context_summary",
-    "provenance_mismatch",
-    "original_source_name",
-    "source_type",
-    "source_is_uploader",
-    "source_mismatch",
-    "claimed_date",
-    "estimated_date",
-    "capture_date_granularity",
-    "date_mismatch_type",
-    "claimed_location",
-    "verified_location",
-    "location_mismatch_type",
-    "original_context_category",
-    "context_mismatch_type",
+# Verification fields the text stage fills, by pillar; each keeps its verification name.
+TEXT_FIELDS = {
+    "provenance": ("provenance_status", "previous_context_summary", "provenance_mismatch"),
+    "source": ("original_source_name", "source_type", "source_is_uploader", "source_mismatch"),
+    "date": ("claimed_date", "estimated_date", "capture_date_granularity", "date_mismatch_type"),
+    "location": ("claimed_location", "verified_location", "location_mismatch_type"),
+    "motivation": ("claimed_framing", "original_context_category", "context_mismatch_type"),
 }
-
-TEXT_FIELD_MAP = {
-    "provenance_status": ("provenance", "provenance_status"),
-    "previous_context_summary": ("provenance", "previous_context_summary"),
-    "provenance_mismatch": ("provenance", "provenance_mismatch"),
-    "original_source_name": ("source", "original_source_name"),
-    "source_type": ("source", "source_type"),
-    "source_is_uploader": ("source", "source_is_uploader"),
-    "source_mismatch": ("source", "source_mismatch"),
-    "claimed_date": ("date", "claimed_date"),
-    "estimated_date": ("date", "estimated_date"),
-    "capture_date_granularity": ("date", "capture_date_granularity"),
-    "date_mismatch_type": ("date", "date_mismatch_type"),
-    "claimed_location": ("location", "claimed_location"),
-    "verified_location": ("location", "verified_location"),
-    "location_mismatch_type": ("location", "location_mismatch_type"),
-    "claimed_framing": ("motivation", "claimed_framing"),
-    "original_context_category": ("motivation", "original_context_category"),
-    "context_mismatch_type": ("motivation", "context_mismatch_type"),
-}
+TEXT_FIELD_MAP = {field: (pillar, field) for pillar, fields in TEXT_FIELDS.items() for field in fields}
+# claimed_framing is copied from the claim, not generated.
+TEXT_OUTPUT_FIELDS = set(TEXT_FIELD_MAP) - {"claimed_framing"}
 
 TEXT_ENUM_FIELDS = {
     "provenance_status": PROVENANCE_STATUSES,

@@ -19,7 +19,7 @@ def _video_url(record):
     url = str(
         (record["data"].get("video_information") or {}).get("video_url") or ""
     ).strip()
-    return normalize_social_url(url)["url"]
+    return normalize_social_url(url)
 
 
 def _set_record_transcript(record, transcript):

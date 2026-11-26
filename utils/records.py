@@ -98,13 +98,11 @@ def read_ids(path):
     return list(dict.fromkeys(line.strip() for line in lines if line.strip()))
 
 
-def selected_records(source, ids_value, limit):
+def selected_records(source, ids_value):
     records = load_records(source)
     if ids_value != "all":
         wanted = set(read_ids(ids_value))
         records = [record for record in records if record["claim_id"] in wanted]
-    if limit:
-        records = records[:limit]
     return records
 
 

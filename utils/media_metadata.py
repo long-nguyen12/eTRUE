@@ -141,7 +141,7 @@ def extract_media(url, session, cookie_file=None, *, html_fallback=True):
 
 def _extract_media(url, session, cookie_file=None, *, html_fallback=True):
     try:
-        normalized_url = normalize_social_url(url)["url"]
+        normalized_url = normalize_social_url(url)
     except ValueError:
         normalized_url = str(url or "").strip()
     result = {

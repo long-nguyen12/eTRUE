@@ -52,7 +52,7 @@ WAYBACK_BREAKER = _CircuitBreaker(limit=10, cooldown=300)
 
 
 def wayback_earliest(url, session):
-    url = normalize_social_url(url)["url"]
+    url = normalize_social_url(url)
     return cached("wayback", url, lambda: _wayback_earliest(url, session))
 
 
@@ -211,7 +211,7 @@ def save_thumbnail(url, session, directory):
 
 def enrich_record(record, extra, cookie_file, output):
     original_url = (record["data"].get("video_information") or {}).get("video_url")
-    url = normalize_social_url(original_url)["url"]
+    url = normalize_social_url(original_url)
     retrieved_at = now()
     session = thread_session()
     extraction = extract_media(url, session, cookie_file)

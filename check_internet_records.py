@@ -32,19 +32,6 @@ REASON_LABELS = {
 }
 
 
-def probe_video(url, session=None, cookie_file=None):
-    import requests
-
-    owns_session = session is None
-    session = session or requests.Session()
-    try:
-        extraction = extract_media(url, session, cookie_file)
-    finally:
-        if owns_session:
-            session.close()
-    return probe_result(extraction)
-
-
 def probe_result(extraction):
     return {
         **extraction["video"],
@@ -62,7 +49,7 @@ def _metadata_count(result):
     return sum(bool(metadata.get(field)) for field in CORE_METADATA_FIELDS)
 
 
-def check_group(records, session=None, cookie_file=None, checks_by_url=None):
+def check_group(records, checks_by_url):
     urls = list(
         dict.fromkeys(
             str(
@@ -77,11 +64,7 @@ def check_group(records, session=None, cookie_file=None, checks_by_url=None):
     )
     checks = []
     for url in urls:
-        result = (
-            checks_by_url[url]
-            if checks_by_url is not None
-            else probe_video(url, session, cookie_file)
-        )
+        result = checks_by_url[url]
         if result["decision"] == "keep" and not has_usable_metadata(
             result.get("metadata"), url
         ):
@@ -179,9 +162,7 @@ def analyze(source, session=None, cookie_file=None):
     for record in records:
         video = record["data"].get("video_information") or {}
         try:
-            url = normalize_social_url(video.get("video_url"), resolve_redirects=False)[
-                "url"
-            ]
+            url = normalize_social_url(video.get("video_url"), resolve_redirects=False)
             key = (
                 canonical_video_key(url, record["claim_id"])
                 if public_http_url(url)
@@ -257,7 +238,7 @@ def analyze(source, session=None, cookie_file=None):
 
         for key, group in sorted(groups.items()):
             claim_ids = sorted(record["claim_id"] for record in group)
-            result = check_group(group, session, cookie_file, checks_by_url)
+            result = check_group(group, checks_by_url)
             group_results[key] = {"claim_ids": claim_ids, **result}
             for check in result["checks"]:
                 if check["error"]:
@@ -372,6 +353,13 @@ def markdown_cell(value):
     return str(value or "").replace("\n", " ").replace("|", "\\|")
 
 
+def _table(lines, title, headers, rows, numeric=True):
+    # A titled markdown table; columns after the first are right-aligned when numeric.
+    align = ["---"] + ["---:" if numeric else "---"] * (len(headers) - 1)
+    lines += ["", f"## {title}", "", "| " + " | ".join(headers) + " |", "| " + " | ".join(align) + " |"]
+    lines += ["| " + " | ".join(str(cell) for cell in row) + " |" for row in rows]
+
+
 def render_report(result):
     summary = result["summary"]
     metadata = result["metadata_summary"]
@@ -388,98 +376,42 @@ def render_report(result):
         "",
         "Kept records require an uploader name or profile and a meaningful title or description. "
         "Filenames, video IDs, placeholder text, and a date alone do not qualify.",
-        "",
-        "## Metadata field coverage",
-        "",
-        "| Field | Records |",
-        "| --- | ---: |",
     ]
-    for field, count in metadata["field_coverage"].items():
-        lines.append(f"| {markdown_cell(field)} | {count} |")
-
+    _table(lines, "Metadata field coverage", ["Field", "Records"],
+           [(markdown_cell(field), count) for field, count in metadata["field_coverage"].items()])
     for title, reasons in (
         ("Discard reasons", result["discard_reasons"]),
         ("Inconclusive reasons", result["unknown_reasons"]),
     ):
-        lines.extend(
-            [
-                "",
-                f"## {title}",
-                "",
-                "| Reason | Records |",
-                "| --- | ---: |",
-            ]
-        )
-        if reasons:
-            for reason, count in reasons.items():
-                lines.append(
-                    f"| {REASON_LABELS.get(reason, reason)} (`{reason}`) | {count} |"
-                )
-        else:
-            lines.append("| None | 0 |")
-
-    lines.extend(
+        rows = [(f"{REASON_LABELS.get(reason, reason)} (`{reason}`)", count) for reason, count in reasons.items()]
+        _table(lines, title, ["Reason", "Records"], rows or [("None", 0)])
+    fields = ("title", "description", "uploader_name", "uploader_profile", "upload_date")
+    _table(
+        lines, "Metadata coverage by platform",
+        ["Platform", "Total", "Complete", "Partial", "Missing", "Title", "Description", "Uploader", "Profile", "Date"],
         [
-            "",
-            "## Metadata coverage by platform",
-            "",
-            "| Platform | Total | Complete | Partial | Missing | Title | Description | Uploader | Profile | Date |",
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        ]
+            (markdown_cell(platform), counts["total"], counts["complete"], counts["partial"], counts["missing"],
+             *(counts["field_coverage"][field] for field in fields))
+            for platform, counts in result["metadata_by_platform"].items()
+        ],
     )
-    for platform, counts in result["metadata_by_platform"].items():
-        fields = counts["field_coverage"]
-        lines.append(
-            f"| {markdown_cell(platform)} | {counts['total']} | {counts['complete']} | "
-            f"{counts['partial']} | {counts['missing']} | {fields['title']} | "
-            f"{fields['description']} | {fields['uploader_name']} | "
-            f"{fields['uploader_profile']} | {fields['upload_date']} |"
+    for title, values in (("Platform", result["by_platform"]), ("Split", result["by_split"])):
+        _table(
+            lines, f"Filter decision by {title.lower()}", [title, "Total", "Kept", "Discarded", "Inconclusive"],
+            [(markdown_cell(name), c["total"], c["kept"], c["discarded"], c["unknown"]) for name, c in values.items()],
         )
-
-    for title, values in (
-        ("Platform", result["by_platform"]),
-        ("Split", result["by_split"]),
-    ):
-        lines.extend(
-            [
-                "",
-                f"## Filter decision by {title.lower()}",
-                "",
-                f"| {title} | Total | Kept | Discarded | Inconclusive |",
-                "| --- | ---: | ---: | ---: | ---: |",
-            ]
-        )
-        for name, counts in values.items():
-            lines.append(
-                f"| {markdown_cell(name)} | {counts['total']} | {counts['kept']} | "
-                f"{counts['discarded']} | {counts['unknown']} |"
-            )
-
-    for decision, title in (
-        ("discard", "Discarded records"),
-        ("unknown", "Inconclusive records"),
-    ):
-        lines.extend(
-            [
-                "",
-                f"## {title}",
-                "",
-                "| Claim ID | Split | Platform | URL | Reason | Metadata | Errors |",
-                "| --- | --- | --- | --- | --- | --- | --- |",
-            ]
-        )
+    for decision, title in (("discard", "Discarded records"), ("unknown", "Inconclusive records")):
+        rows = []
         for row in result["records"]:
-            if row["decision"] == decision:
-                errors = "; ".join(
-                    f"{error['provider']}: {error['message'][:160]}"
-                    for error in row.get("errors") or []
-                )
-                lines.append(
-                    f"| {markdown_cell(row['claim_id'])} | {markdown_cell(row['split'])} | "
-                    f"{markdown_cell(row['platform'])} | {markdown_cell(row['video_url'])} | "
-                    f"{REASON_LABELS.get(row['reason'], row['reason'])} | {row['metadata_status']} | "
-                    f"{markdown_cell(errors)} |"
-                )
+            if row["decision"] != decision:
+                continue
+            errors = "; ".join(f"{error['provider']}: {error['message'][:160]}" for error in row.get("errors") or [])
+            rows.append((
+                markdown_cell(row["claim_id"]), markdown_cell(row["split"]), markdown_cell(row["platform"]),
+                markdown_cell(row["video_url"]), REASON_LABELS.get(row["reason"], row["reason"]),
+                row["metadata_status"], markdown_cell(errors),
+            ))
+        _table(lines, title, ["Claim ID", "Split", "Platform", "URL", "Reason", "Metadata", "Errors"], rows, numeric=False)
     return "\n".join(lines) + "\n"
 
 

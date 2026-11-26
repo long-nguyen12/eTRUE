@@ -38,7 +38,7 @@ def parse_args(argv=None):
 
 
 def dataset_records(args):
-    records = selected_records(args.source, args.ids, None)
+    records = selected_records(args.source, args.ids)
     annotations = args.output / "annotations"
     present = {path.stem for path in annotations.glob("*.json")}
     if not present:
