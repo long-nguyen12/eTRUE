@@ -36,29 +36,22 @@ def _finished_result(path, model, ablate):
     return None
 
 
-def _verify_record(
-    record, dataset_root, output_dir, model_cache, runtime, evidence_dir, pillars_dir, ablate
-):
+def _verify_record(record, dataset_root, output_dir, model_cache, runtime, evidence_dir, ablate):
     try:
         payload = load_record(dataset_root, record)
     except Exception as error:
         # An unreadable record gets its own error result; never reuse another record's.
         return input_error_result(error)
     snapshot = None
-    snapshot_dir = pillars_dir or evidence_dir
-    if snapshot_dir is not None:
-        stage = "pillars" if pillars_dir else "evidence"
+    if evidence_dir is not None:
         try:
-            snapshot = read_json(snapshot_dir / (record + ".json"))
+            snapshot = read_json(evidence_dir / (record + ".json"))
         except (OSError, ValueError) as error:
             # Never fall back to fresh retrieval: compared runs must judge identical evidence.
-            return input_error_result(error, stage)
-        if pillars_dir is None:
-            if "component_results" in snapshot:
-                # A pillar snapshot also holds the geocoder results and pillar errors of its run.
-                return input_error_result("Use an evidence/ folder with --reuse-evidence", stage)
-        elif "component_results" not in snapshot:
-            return input_error_result("Snapshot holds no pillar results", stage)
+            return input_error_result(error, "evidence")
+        if "component_results" in snapshot:
+            # Old pillar snapshots also hold the geocoder results and pillar errors of their run.
+            return input_error_result("Use an evidence/ folder with --reuse-evidence", "evidence")
     return verify_claim(
         payload,
         work_dir=output_dir / "assets" / record,
@@ -66,7 +59,6 @@ def _verify_record(
         runtime=runtime,
         evidence=snapshot,
         save_evidence=None if snapshot else output_dir / "evidence" / (record + ".json"),
-        save_pillars=None if pillars_dir else output_dir / "pillars" / (record + ".json"),
         ablate=ablate,
     )
 
@@ -81,15 +73,13 @@ def run_true_test(
     resume: bool = False,
     evidence_dir: Path | None = None,
     ids_file: Path | None = None,
-    pillars_dir: Path | None = None,
     ablate=(),
 ) -> dict:
     dataset_root = Path(dataset_root).resolve()
     output_dir = Path(output_dir).resolve()
     evidence_dir = Path(evidence_dir).resolve() if evidence_dir else None
-    pillars_dir = Path(pillars_dir).resolve() if pillars_dir else None
     ablate = sorted(set(ablate or ()))
-    if evidence_dir is None and pillars_dir is None:
+    if evidence_dir is None:
         from dotenv import load_dotenv
 
         load_dotenv()
@@ -103,7 +93,6 @@ def run_true_test(
         "context_tokens": CONTEXT_TOKENS,
         "dtype": str(model_dtype()).removeprefix("torch."),
         "evidence_dir": str(evidence_dir) if evidence_dir else None,
-        "pillars_dir": str(pillars_dir) if pillars_dir else None,
         "ablated_pillars": ablate,
         "ids_file": str(ids_file) if ids_file else None,
         "processed_records": 0,
@@ -123,7 +112,7 @@ def run_true_test(
             if not resumed:
                 result = _verify_record(
                     record, dataset_root, output_dir, model_cache, runtime,
-                    evidence_dir, pillars_dir, ablate,
+                    evidence_dir, ablate,
                 )
                 result["claim_id"] = record
                 result["model"] = runtime.model_name

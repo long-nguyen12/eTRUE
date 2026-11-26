@@ -4,7 +4,7 @@ from pathlib import Path
 from utils.cache import configure_cache
 from utils.errors import StopRun
 
-from .agents import PILLAR_PROMPTS
+from .assessment import PILLARS
 from .batch import run_true_test
 
 
@@ -34,23 +34,16 @@ def main(argv=None):
         action="store_true",
         help="Keep ok/partial results already written by the same model; rerun the rest",
     )
-    reuse = parser.add_mutually_exclusive_group()
-    reuse.add_argument(
+    parser.add_argument(
         "--reuse-evidence",
         type=Path,
         help="Evidence snapshot folder of an earlier run (OUTPUT/evidence): skip retrieval and "
         "judge the same evidence; a missing snapshot is an error",
     )
-    reuse.add_argument(
-        "--reuse-pillars",
-        type=Path,
-        help="Pillar snapshot folder of an earlier run (OUTPUT/pillars): skip retrieval and the "
-        "pillar agents and rerun only the verdict agent; a missing snapshot is an error",
-    )
     parser.add_argument(
         "--ablate",
         nargs="+",
-        choices=list(PILLAR_PROMPTS),
+        choices=PILLARS,
         default=[],
         help="Exclude these pillars' assessments from the verdict (ablation study)",
     )
@@ -82,7 +75,6 @@ def main(argv=None):
             resume=args.resume,
             evidence_dir=args.reuse_evidence,
             ids_file=args.ids,
-            pillars_dir=args.reuse_pillars,
             ablate=args.ablate,
         )
     except (ImportError, StopRun):

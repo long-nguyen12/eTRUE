@@ -16,16 +16,10 @@ RATING_LABELS = {
     rating: label for label, ratings in LABEL_COMPOSITION.items() for rating in ratings
 }
 COMPLETED_STATUSES = {"ok", "partial"}
-# Fixed explanations written by assessment.analyze_component when it leaves a pillar unknown;
+# Fixed explanations written by assessment.judge_claim when a finding's citations do not hold;
 # any other explanation is the agent's own wording.
 RULE_REASONS = (
     "Supporting and refuting evidence remain in conflict",
-    "No independently grounded",
-    "Video provenance remains unknown",
-    "Assessment conflicts with validated pillar fields",
-    "Claim and observed context cannot be compared reliably",
-    "Capture date is less precise than the asserted date",
-    "Agent analysis failed",
     "Insufficient independently grounded evidence",
 )
 
@@ -127,7 +121,7 @@ def evaluate(results, gold, claim_ids):
 def _unknown_reason(assessment):
     prior = assessment.get("prior_status", "unknown")
     if prior != "unknown":
-        return "verdict review downgraded " + prior
+        return "citations did not hold for " + prior
     explanation = assessment.get("prior_explanation", assessment.get("explanation")) or ""
     return next(
         (reason for reason in RULE_REASONS if explanation.startswith(reason)),
@@ -292,7 +286,6 @@ def run_info(run_dir, results):
         "context_tokens": report.get("context_tokens"),
         "dtype": report.get("dtype"),
         "evidence_dir": report.get("evidence_dir"),
-        "pillars_dir": report.get("pillars_dir"),
         "ablated_pillars": report.get("ablated_pillars") or [],
     }
 
