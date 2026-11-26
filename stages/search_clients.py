@@ -186,9 +186,6 @@ def _google_image_matches(session, api_key, names, contents):
     pages = {}
     entities = {}
     labels = {}
-    full_matches = {}
-    partial_matches = {}
-    similar_images = {}
     errors = []
 
     for index, matched_frame in enumerate(names):
@@ -236,13 +233,6 @@ def _google_image_matches(session, api_key, names, contents):
             )
             if matched_frame not in value["matched_frames"]:
                 value["matched_frames"].append(matched_frame)
-
-        for item in web.get("fullMatchingImages") or []:
-            add_image_match(full_matches, item, matched_frame)
-        for item in web.get("partialMatchingImages") or []:
-            add_image_match(partial_matches, item, matched_frame)
-        for item in web.get("visuallySimilarImages") or []:
-            add_image_match(similar_images, item, matched_frame)
 
         for item in web.get("pagesWithMatchingImages") or []:
             url = item.get("url")
@@ -308,8 +298,5 @@ def _google_image_matches(session, api_key, names, contents):
             key=lambda item: (-item.get("score", 0), item.get("description") or ""),
         ),
         "best_guess_labels": list(labels.values()),
-        "full_matching_images": image_match_list(full_matches),
-        "partial_matching_images": image_match_list(partial_matches),
-        "visually_similar_images": image_match_list(similar_images),
         "errors": errors,
     }

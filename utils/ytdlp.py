@@ -72,6 +72,7 @@ def metadata_from_info(info, fallback_url):
         ),
         "upload_date": upload_date,
         "webpage_url": _absolute_url(value.get("webpage_url"), fallback_url) or fallback_url,
+        "thumbnail_url": _absolute_url(value.get("thumbnail"), fallback_url),
         "extractor": _clean_text(value.get("extractor"), 200),
     }
     return {key: item for key, item in metadata.items() if filled(item)}

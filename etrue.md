@@ -83,7 +83,7 @@
 | --- | --- | --- |
 | `claimed_date` | NER, LLM extractor | Input: `claim`, headline, description, transcript, and article content. Output: normalized claimed date or date range. |
 | `video_upload_date` | `video_date`, `yt-dlp`, metadata | Input: JSON and video URL. Output: platform upload or publication date. |
-| `earliest_online_date` | `Wayback Machine CDX API`, TinEye date sorting, metadata | Input: duplicate URL or earliest candidate URL. Output: earliest archived, indexed, or published date. |
+| `earliest_online_date` | `Wayback Machine CDX API`, TinEye date sorting, metadata | Input: duplicate URL or earliest candidate URL. Output: earliest archived date of the video URL or publication date of an earlier copy; null when neither is found (the video's own upload date does not count). |
 | `estimated_date` | Event search, official statements, metadata, transcript | Input: event keywords, place, actors, source, and transcript phrases. Output: date or date range. |
 | `capture_date_granularity` | Date normalizer | Input: estimated date. Output: day, month, year, range, or unknown. |
 | `date_mismatch_type` | Rule-based comparator | Input: claimed date and estimated capture or event date. Output: same, older video, newer video, wrong event date, or unknown. |

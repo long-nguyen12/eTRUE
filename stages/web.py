@@ -194,7 +194,22 @@ def apply_archive(extra, archive, retrieved_at):
     extra["date"]["earliest_online_date"] = min(date for date in (current, archive["date"]) if date)
 
 
-def enrich_record(record, extra, cookie_file):
+THUMBNAIL_TYPES = {"image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+
+
+def save_thumbnail(url, session, directory):
+    response = request(session, "GET", url, timeout=20)
+    response.raise_for_status()
+    content_type = (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if content_type not in THUMBNAIL_TYPES:
+        raise ValueError("not a JPEG, PNG or WebP image (" + (content_type or "no content type") + ")")
+    path = directory / ("thumbnail" + THUMBNAIL_TYPES[content_type])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(response.content)
+    return path
+
+
+def enrich_record(record, extra, cookie_file, output):
     original_url = (record["data"].get("video_information") or {}).get("video_url")
     url = normalize_social_url(original_url)["url"]
     retrieved_at = now()
@@ -206,11 +221,27 @@ def enrich_record(record, extra, cookie_file):
         if public_http_url(url)
         else None
     )
+    # Downloaded now because Instagram, TikTok and Facebook thumbnail URLs expire.
+    thumbnail_url = extraction["metadata"].get("thumbnail_url")
+    thumbnail_errors = []
+    thumbnail = (
+        optional_result(
+            thumbnail_errors,
+            "thumbnail",
+            lambda: save_thumbnail(thumbnail_url, session, output / "thumbnails" / record["claim_id"]),
+        )
+        if thumbnail_url
+        else None
+    )
 
     errors = list(extraction["errors"])
     errors.extend(
         {"provider": "wayback", "message": message.split(": ", 1)[-1][:500]}
         for message in archive_errors
+    )
+    errors.extend(
+        {"provider": "thumbnail", "message": message.split(": ", 1)[-1][:500]}
+        for message in thumbnail_errors
     )
     result = {
         # A failed or skipped Wayback lookup leaves earliest_online_date unknown, so
@@ -225,6 +256,9 @@ def enrich_record(record, extra, cookie_file):
     }
     if archive is not None:
         result["wayback"] = archive
+    if thumbnail is not None:
+        # Relative to the output directory, so the sidecar stays valid when the output moves.
+        result["thumbnail"] = {"url": thumbnail_url, "path": thumbnail.relative_to(output).as_posix()}
 
     restore_true_metadata(record, extra)
     evidence_source = extraction["url"] or record["path"].as_posix()
@@ -243,7 +277,7 @@ def run(records, output, *, workers=8, resume=False):
         "web",
         records,
         output,
-        each_record(lambda record, extra: enrich_record(record, extra, cookie_file)),
+        each_record(lambda record, extra: enrich_record(record, extra, cookie_file, output)),
         workers=workers,
         resume=resume,
     )

@@ -199,6 +199,10 @@ def _apply_earliest_dates(extra, earliest, matches, current_url, existing_url):
     provenance = extra["provenance"]
     provenance["earliest_known_url"] = earliest.get("url")
     provenance["earliest_known_date"] = earliest["date"]
+    if earliest.get("priority") == 0 or _same_url(earliest.get("url"), current_url):
+        # The video's own upload date is not an earliest online date: without an archive
+        # record or an earlier copy, earliest_online_date stays null.
+        return
     online_dates = [earliest["date"]]
     if _same_url(existing_url, current_url) or any(
         _same_url(match.get("url"), existing_url)

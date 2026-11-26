@@ -84,7 +84,7 @@ def enrich_candidates(candidates, errors):
         list(executor.map(enrich_one, candidates))
 
 
-def search_record(record, extra, source, text_search_api, vision_key):
+def search_record(record, extra, source, output, text_search_api, vision_key):
     provider, search = text_search_api
     result = {
         "status": "ok",
@@ -122,14 +122,16 @@ def search_record(record, extra, source, text_search_api, vision_key):
                 result["results"].append({**item, "query_type": query_spec["query_type"]})
     enrich_candidates(result["results"][:5], result["errors"])
 
-    frames = frame_paths(source, record)
-    if vision_key and frames:
+    # The post thumbnail is the image that platforms and search engines index, so it goes
+    # first; keyframes fill the remaining places (three images per record in total).
+    thumbnail = ((extra.get("stage_results") or {}).get("web") or {}).get("thumbnail")
+    images = [output / thumbnail["path"]] if thumbnail and (output / thumbnail["path"]).is_file() else []
+    images += select_keyframes(frame_paths(source, record), 3 - len(images))
+    if vision_key and images:
         image_search = optional_result(
             result["errors"],
             "Google Vision",
-            lambda: google_image_matches(
-                thread_session(), vision_key, select_keyframes(frames), source=source
-            ),
+            lambda: google_image_matches(thread_session(), vision_key, images, source=source),
         )
         if image_search is not None:
             enrich_candidates(image_search.get("pages") or [], image_search.setdefault("errors", []))
@@ -137,7 +139,7 @@ def search_record(record, extra, source, text_search_api, vision_key):
     elif not vision_key:
         result["image_search_status"] = "skipped: GOOGLE_CLOUD_VISION_API_KEY is not set"
     else:
-        result["image_search_status"] = "skipped: no keyframes"
+        result["image_search_status"] = "skipped: no thumbnail or keyframes"
     return result
 
 
@@ -209,8 +211,8 @@ def add_search_evidence(extra, result):
     return evidence_by_url
 
 
-def search_one(record, extra, source, text_search_api, vision_key):
-    result = search_record(record, extra, source, text_search_api, vision_key)
+def search_one(record, extra, source, output, text_search_api, vision_key):
+    result = search_record(record, extra, source, output, text_search_api, vision_key)
     if result.get("status") == "ok":
         evidence_by_url = add_search_evidence(extra, result)
         apply_search_provenance(
@@ -233,7 +235,7 @@ def run(records, source, output, *, workers=4, resume=False):
         "search",
         records,
         output,
-        each_record(lambda record, extra: search_one(record, extra, source, text_search_api, vision_key)),
+        each_record(lambda record, extra: search_one(record, extra, source, output, text_search_api, vision_key)),
         workers=workers,
         resume=resume,
     )

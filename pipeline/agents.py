@@ -233,6 +233,7 @@ PILLAR_PROMPTS = {
         "- Use publication dates as estimated_date only when the page explicitly dates the asserted event; upload and archive dates alone cannot establish event or capture dates.\n"
         "- Preserve the actual capture_date_granularity. Do not invent precision.\n"
         "- date_mismatch_type=same requires evidence at least as precise as claimed_date.\n"
+        "- older video means estimated_date is earlier than claimed_date; newer video means it is later.\n"
         "- If the evidence is only coarsely compatible, keep the date assessment unknown.\n"
         "- Use only allowed values for capture_date_granularity and date_mismatch_type."
     ),
@@ -259,6 +260,8 @@ PILLAR_PROMPTS = {
         "- Reframing requires documented change, not merely topic overlap or political disagreement.\n"
         "- Satire or entertainment categories require evidence of that original context.\n"
         "- Old news presented as current requires an independently established older date and current-event framing here.\n"
+        "- satire as real requires original_context_category=satire; entertainment as news requires original_context_category=entertainment.\n"
+        "- same requires claimed_framing to match original_caption or original_description.\n"
         "- Set context_mismatch_type using the allowed values."
     ),
 }

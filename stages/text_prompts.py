@@ -89,6 +89,8 @@ It must match the precision supported by estimated_date.
 
 date_mismatch_type allowed values:
 same, older video, newer video, wrong event date, unknown.
+older video: estimated_date is earlier than claimed_date.
+newer video: estimated_date is later than claimed_date.
 
 claimed_location is the place asserted by the claim.
 verified_location must be supported as the actual depicted or event location.
@@ -127,6 +129,10 @@ news report, eyewitness, official record, campaign, activism, entertainment, sat
 
 context_mismatch_type allowed values:
 same, satire as real, entertainment as news, old news as current, political reframing, unknown.
+same: claimed_framing matches the original caption or description.
+satire as real requires original_context_category = satire.
+entertainment as news requires original_context_category = entertainment.
+old news as current requires evidence that the video predates claimed_date.
 
 Use "unknown" when evidence is insufficient.
 

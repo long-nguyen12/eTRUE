@@ -150,11 +150,7 @@ class QwenRuntime:
                 max_new_tokens=max_new_tokens,
                 eos_token_id=eos_id,
                 pad_token_id=pad_id if pad_id is not None else eos_id,
-                temperature=1.0,
-                top_p=1.0,
-                top_k=40,
-                min_p=0.0,
-                # presence_penalty=2.0,
+                # Greedy ignores sampling flags; this one still applies, so pin it against generation_config.
                 repetition_penalty=1.0,
             )
         tokens = output[0][inputs["input_ids"].shape[-1] :]

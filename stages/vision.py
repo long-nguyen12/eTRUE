@@ -223,7 +223,7 @@ def run(records, source, output, *, model=None, batch_size=4, resume=False):
 
             outputs = (model or shared_qwen(MODELS["vision"])).generate_vision(
                 [_conversation(frames_by_record[index]) for index in with_frames],
-                max_new_tokens=384,
+                max_new_tokens=512,
             )
             generated = dict(zip(with_frames, outputs))
         for index, (_, extra) in enumerate(items):

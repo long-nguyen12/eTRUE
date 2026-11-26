@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from utils.cache import configure_cache
-from utils.files import now, read_json, write_json
+from utils.files import now, write_json
 from utils.json_ld import public_http_url
 from utils.media_metadata import (
     CORE_METADATA_FIELDS,
@@ -483,22 +483,10 @@ def render_report(result):
     return "\n".join(lines) + "\n"
 
 
-def write_outputs(output, result, kept_ids, discarded_ids, unknown_ids, source=None):
+def write_outputs(output, result, kept_ids, discarded_ids, unknown_ids):
     output.mkdir(parents=True, exist_ok=True)
     result.setdefault("stage_counts", {})["store"] = len(kept_ids)
     write_json(output / "internet_extraction.json", result)
-    if source is not None:
-        kept_records = [
-            {
-                **read_json(source / row["split"] / (row["claim_id"] + ".json")),
-                "claim_id": row["claim_id"],
-                "split": row["split"],
-                "extracted_metadata": row["metadata"],
-            }
-            for row in result["records"]
-            if row["decision"] == "keep"
-        ]
-        write_json(output / "kept_records.json", kept_records)
     (output / "kept_ids.txt").write_text(
         "\n".join(kept_ids) + ("\n" if kept_ids else ""), encoding="utf-8"
     )
@@ -541,9 +529,7 @@ def main():
     )
     try:
         result, kept_ids, discarded_ids, unknown_ids = analyze(args.source)
-        write_outputs(
-            args.output, result, kept_ids, discarded_ids, unknown_ids, args.source
-        )
+        write_outputs(args.output, result, kept_ids, discarded_ids, unknown_ids)
     finally:
         configure_cache(None)
     summary = result["summary"]
