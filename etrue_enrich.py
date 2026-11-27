@@ -4,9 +4,10 @@ import logging
 import time
 from pathlib import Path
 
-from stages import PIPELINE_STAGES
+from stages import ALL_STAGES, PIPELINE_STAGES
 from utils.cache import configure_cache
 from utils.files import now
+from utils.llm_server import server_url
 from utils.records import selected_records
 from utils.timing import log_run
 
@@ -18,7 +19,9 @@ QWEN_STAGES = {"vision", "text", "factcheck"}
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=PIPELINE_STAGES + ("all",))
+    parser.add_argument(
+        "stage", choices=PIPELINE_STAGES + ("all",), help="all runs every stage except factcheck"
+    )
     parser.add_argument("--source", type=Path, default=Path("data/TRUE_Dataset"))
     parser.add_argument("--output", type=Path, default=Path("data/eTRUE"))
     parser.add_argument("--ids", default="all", help="ID file or 'all' (default: all records)")
@@ -79,6 +82,11 @@ def run_stage(stage, args, records):
 
 
 def main(argv=None):
+    from dotenv import load_dotenv
+
+    # As rebuild_etrue.py does: ETRUE_LLM_URL in .env must reach vision and text, not only the
+    # stages that load .env themselves (web, search). Exported variables take precedence.
+    load_dotenv()
     args = parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -89,8 +97,14 @@ def main(argv=None):
     configure_cache(None if args.no_cache else args.cache or args.output / "cache" / "network.sqlite")
 
     records = dataset_records(args)
-    stage_names = PIPELINE_STAGES if args.stage == "all" else (args.stage,)
+    stage_names = ALL_STAGES if args.stage == "all" else (args.stage,)
     last_qwen_stage = next((name for name in reversed(stage_names) if name in QWEN_STAGES), None)
+    llm = {}
+    if server_url() and last_qwen_stage:
+        from stages.qwen import use_served_model
+
+        # Checks the server before the first stage runs.
+        llm = {"llm_server": use_served_model()}
     try:
         for stage in stage_names:
             started_at, clock, status = now(), time.monotonic(), "error"
@@ -104,6 +118,7 @@ def main(argv=None):
                     wall_seconds=time.monotonic() - clock, status=status,
                     records=len(records), resume=args.resume,
                     batch_size=args.batch_size, workers=args.workers,
+                    **(llm if stage in QWEN_STAGES else {}),
                 )
             if stage == last_qwen_stage:
                 from stages.qwen import release_qwen

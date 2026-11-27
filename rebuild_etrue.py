@@ -59,24 +59,38 @@ def preflight():
         except ImportError as error:
             problems.append(f"missing library {module}: {error} (pip install -r requirements.txt)")
 
+    import requests
+    from dotenv import load_dotenv
+
+    load_dotenv(".env")
+    llm_url = os.environ.get("ETRUE_LLM_URL")
     try:
         import torch
 
         if torch.cuda.is_available():
             print("GPU:", torch.cuda.get_device_name(0), "| bf16:", torch.cuda.is_bf16_supported())
+        elif llm_url:
+            # llama-server runs vision and text; CLIP (match) and NER (location) also run on the CPU.
+            print("WARNING: CUDA is not available; match and location run on the CPU")
         else:
             problems.append("CUDA is not available")
     except ImportError:
         pass
 
+    if llm_url:
+        try:
+            from stages import MODELS
+            from stages.qwen import use_served_model
+
+            server = use_served_model()
+            print(f"LLM server: OK ({MODELS['text']}, {server})")
+        except Exception as error:
+            problems.append(f"LLM server {llm_url}: {type(error).__name__}: {error}")
+
     for path in (SOURCE / "train_val", SOURCE / "test", SOURCE / "train_val_output", SOURCE / "test_output", IDS):
         if not path.exists():
             problems.append(f"missing {path}")
 
-    import requests
-    from dotenv import load_dotenv
-
-    load_dotenv(".env")
     try:
         from stages.search_clients import text_search
 
@@ -106,7 +120,8 @@ def preflight():
         )
 
     if not os.environ.get("GOOGLE_CLOUD_VISION_API_KEY"):
-        print("WARNING: GOOGLE_CLOUD_VISION_API_KEY is not set; reverse-image search will be skipped")
+        # eTRUE_v3 was built without it, so it has no reverse-image search.
+        problems.append("GOOGLE_CLOUD_VISION_API_KEY is not set (reverse-image search needs it)")
     if not shutil.which("deno"):
         print("WARNING: deno is not installed; yt-dlp extracts YouTube without a JS runtime (some formats missing)")
     return problems

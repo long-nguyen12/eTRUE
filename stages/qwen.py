@@ -2,13 +2,16 @@ import inspect
 import logging
 
 from stages import MODELS
-from utils.llm_server import chat, check_server, complete, server_url
+from utils.llm_server import chat, check_server, complete, served_model_id, server_url
 from utils.model_output import device_and_dtype, free_model_memory
 
 log = logging.getLogger("etrue")
 
 # Bounds image tokens per frame, matching pipeline/runtime.py.
 MAX_PIXELS = 1280 * 28 * 28
+# Smallest llama-server context: text requests take up to 8192 + 512 tokens, and the server
+# decides how many tokens the four keyframes of a vision request take.
+MIN_CONTEXT = 16384
 
 _models = {}
 
@@ -31,7 +34,8 @@ class QwenModel:
 
             # Only the tokenizer is loaded; llama-server holds the weights.
             self.tokenizer = AutoTokenizer.from_pretrained(model_id)
-            log.info("using llama-server %s with the %s tokenizer", check_server(self.url, self.tokenizer), model_id)
+            self.server = check_server(self.url, self.tokenizer, MIN_CONTEXT)
+            log.info("using llama-server %s with the %s tokenizer", self.server, model_id)
             return
 
         import torch
@@ -103,6 +107,13 @@ def shared_qwen(model_id=None):
     if model_id not in _models:
         _models[model_id] = QwenModel(model_id)
     return _models[model_id]
+
+
+def use_served_model():
+    # As in the verifier, a llama-server run uses the served model's tokenizer and chat template,
+    # and the sidecars name that model. Checks the server and returns its GGUF file.
+    MODELS["vision"] = MODELS["text"] = served_model_id(server_url())
+    return shared_qwen().server
 
 
 def release_qwen():

@@ -20,3 +20,6 @@ PIPELINE_STAGES = (
     "audit",
     "export",
 )
+# Stages of "etrue_enrich.py all". factcheck made 26% of the LLM calls of eTRUE_v3 and added 7
+# fields to 5 of its 2510 records; it still runs on its own, and on the website.
+ALL_STAGES = tuple(stage for stage in PIPELINE_STAGES if stage != "factcheck")
