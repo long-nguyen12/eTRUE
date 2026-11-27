@@ -209,4 +209,6 @@ def build_text_grounding(record, extra):
         ],
     }
     event_grounding_text = json.dumps(event_evidence, ensure_ascii=False)
-    return grounding_text, event_grounding_text
+    # What the video shows (estimated_date, verified_location) needs evidence besides the claim (L3).
+    observed = {key: value for key, value in event_evidence.items() if key != "claim"}
+    return grounding_text, event_grounding_text, json.dumps(observed, ensure_ascii=False)

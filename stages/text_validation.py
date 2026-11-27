@@ -36,6 +36,14 @@ TEXT_ENUM_FIELDS = {
 
 TEXT_BOOLEAN_FIELDS = {"provenance_mismatch", "source_is_uploader", "source_mismatch"}
 
+# Fields the pillar rules compute from other fields, and those fields.
+DERIVED_FIELDS = {
+    "date.capture_date_granularity": ("date.estimated_date",),
+    "date.date_mismatch_type": ("date.claimed_date", "date.estimated_date"),
+    "location.location_mismatch_type": ("location.claimed_location", "location.verified_location"),
+    "motivation.context_mismatch_type": ("motivation.original_context_category",),
+}
+
 TEXT_RESET_FIELDS = (
     ("provenance", "provenance_mismatch"),
     ("source", "source_mismatch"),
@@ -78,8 +86,15 @@ def field_evidence_ids(extra, key, pillar, value):
         if evidence.get("id") and evidence.get("type") in allowed
     ]
 
-    if key in TEXT_ENUM_FIELDS or key in TEXT_BOOLEAN_FIELDS or pillar == "date":
+    if key in TEXT_ENUM_FIELDS or key in TEXT_BOOLEAN_FIELDS:
         selected = [evidence["id"] for evidence in candidates]
+    elif key in {"claimed_date", "estimated_date"}:
+        # Only the evidence that states the date (L3).
+        selected = [
+            evidence["id"]
+            for evidence in candidates
+            if date_is_grounded(value, json.dumps(evidence, ensure_ascii=False))
+        ]
     else:
         needle = " ".join(str(value or "").casefold().split())
         selected = []
@@ -103,6 +118,7 @@ def copy_grounded_text_fields(
     analysis,
     grounding_text,
     event_grounding_text,
+    observed_grounding_text,
     protected_source,
     protected_context,
 ):
@@ -135,12 +151,16 @@ def copy_grounded_text_fields(
             value = None
         if key == "original_source_name" and not source_name_is_grounded(value, grounding_text):
             value = None
-        if key in {"claimed_date", "estimated_date"} and not date_is_grounded(
-            value, event_grounding_text
-        ):
+        # The claim grounds what it claims, not what the video shows (L3).
+        event_text = (
+            observed_grounding_text
+            if key in {"estimated_date", "verified_location"}
+            else event_grounding_text
+        )
+        if key in {"claimed_date", "estimated_date"} and not date_is_grounded(value, event_text):
             value = None
         if key in {"claimed_location", "verified_location"} and not text_value_is_grounded(
-            value, event_grounding_text
+            value, event_text
         ):
             value = None
 
@@ -158,7 +178,29 @@ def copy_grounded_text_fields(
             )
 
 
-def apply_text_analysis(extra, analysis, grounding_text="", event_grounding_text=""):
+def link_derived_fields(extra):
+    # A label that the pillar rules derive from other fields rests on the evidence of those
+    # fields, not on all evidence of the pillar (L10); context_mismatch_type also on the article.
+    links = extra.setdefault("field_evidence", {})
+    article = [
+        evidence["id"]
+        for evidence in extra.get("evidence", [])
+        if evidence.get("type") == "fact_check_article"
+    ]
+    for field, sources in DERIVED_FIELDS.items():
+        pillar, name = field.split(".")
+        linked = [evidence_id for source in sources for evidence_id in links.get(source) or []]
+        if field == "motivation.context_mismatch_type":
+            linked += article
+        if extra[pillar][name] is None or not linked:
+            links.pop(field, None)
+        else:
+            links[field] = list(dict.fromkeys(linked))
+
+
+def apply_text_analysis(
+    extra, analysis, grounding_text="", event_grounding_text="", observed_grounding_text=""
+):
     protected_status = (
         extra["provenance"].get("provenance_status")
         == "earlier version found"
@@ -182,6 +224,7 @@ def apply_text_analysis(extra, analysis, grounding_text="", event_grounding_text
         analysis,
         grounding_text,
         event_grounding_text,
+        observed_grounding_text,
         protected_source,
         protected_context,
     )
@@ -200,6 +243,7 @@ def apply_text_analysis(extra, analysis, grounding_text="", event_grounding_text
     )
     apply_motivation_rules(extra, official_source)
     clean_visual_location_candidates(extra)
+    link_derived_fields(extra)
 
 
 def reset_text_analysis(extra):

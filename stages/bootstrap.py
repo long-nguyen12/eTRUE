@@ -48,11 +48,13 @@ def bootstrap_record(record, extra, source, force=False):
             "motivation.original_description",
         ),
     )
+    # The same 5000 characters the text stage reads (text_grounding.text_input), so that a date
+    # the text stage takes from the article is in the evidence it links to.
     article_evidence = add_evidence(
         extra,
         "fact_check_article",
         data.get("url"),
-        trim(data.get("content"), 2000),
+        trim(data.get("content"), 5000),
     )
     import_existing_evidence(extra, data)
 

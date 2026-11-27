@@ -34,7 +34,10 @@ def build_query_specs(record, extra):
     accounts += [
         handle
         for evidence in extra.get("evidence") or []
-        for handle in re.findall(r"@[A-Za-z0-9_.]+", str(evidence.get("observation") or ""))
+        # Dots only inside a handle: "@glass1776." at the end of a sentence is "@glass1776" (L7).
+        for handle in re.findall(
+            r"@[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*", str(evidence.get("observation") or "")
+        )
     ]
 
     queries = [

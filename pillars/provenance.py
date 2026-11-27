@@ -55,6 +55,21 @@ def apply_provenance_rules(verification):
     if provenance.get("provenance_status") not in PROVENANCE_STATUSES:
         provenance["provenance_status"] = "unknown"
 
+    # The text stage can take "earlier version found" from the fact-check article although the
+    # record holds no earlier copy (L9). The label then needs its previous context, and the
+    # earliest copy is unknown rather than the video itself.
+    video_url = (verification.get("normalized_video_information") or {}).get("video_url")
+    if (
+        provenance["provenance_status"] == "earlier version found"
+        and _same_url(provenance.get("earliest_known_url"), video_url)
+    ):
+        if provenance["previous_context_summary"]:
+            provenance["earliest_known_url"] = provenance["earliest_known_date"] = None
+            for field in ("provenance.earliest_known_url", "provenance.earliest_known_date"):
+                (verification.get("field_evidence") or {}).pop(field, None)
+        else:
+            provenance["provenance_status"] = "unknown"
+
 
 def _candidate_date(value):
     dates = [
@@ -220,24 +235,13 @@ def _apply_earliest_dates(extra, earliest, matches, current_url, existing_url):
 def _apply_earliest_context(extra, earliest, current, matches, page_by_url, evidence_by_url):
     provenance = extra["provenance"]
     current_url = current["url"]
-    upload_date = normalize_date(extra["date"].get("video_upload_date"))
     earliest_url = earliest.get("url")
     page = page_by_url.get(earliest_url)
     if _same_url(earliest_url, current_url):
-        provenance["provenance_status"] = (
-            "earlier version found"
-            if upload_date and earliest["date"] < upload_date
-            else "unknown"
-        )
+        # An archived copy of the video's own URL dates the video (earliest_online_date), but it
+        # is not an earlier version of the video (L9).
+        provenance["provenance_status"] = "unknown"
         provenance["previous_context_summary"] = None
-        if provenance["provenance_status"] == "earlier version found":
-            add_field_evidence(
-                extra,
-                "provenance.provenance_status",
-                (extra.get("field_evidence") or {}).get(
-                    "provenance.earliest_known_date", []
-                ),
-            )
         return
     if not earliest_url:
         return

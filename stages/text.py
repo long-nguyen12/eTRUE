@@ -62,7 +62,7 @@ def generate_text_results(model, groundings):
     parts = [{} for _ in groundings]
     for job in TEXT_PROMPT_JOBS:
         evidence_texts = []
-        for index, (grounding_text, event_grounding_text) in enumerate(groundings):
+        for index, (grounding_text, event_grounding_text, _) in enumerate(groundings):
             evidence = grounding_text if job["evidence"] == "full" else event_grounding_text
             if job["name"] == "motivation":
                 provisional = {
@@ -103,10 +103,10 @@ def run(records, output, *, model=None, batch_size=4, resume=False):
 
         groundings = [build_text_grounding(record, extra) for record, extra in items]
         results = generate_text_results(model or shared_qwen(MODELS["text"]), groundings)
-        for (_, extra), (grounding_text, event_text), result in zip(items, groundings, results):
+        for (_, extra), texts, result in zip(items, groundings, results):
             reset_text_analysis(extra)
             if result["analysis"]:
-                apply_text_analysis(extra, result["analysis"], grounding_text, event_text)
+                apply_text_analysis(extra, result["analysis"], *texts)
             extra.setdefault("stage_results", {})["text"] = result
 
     pending = pending_records("text", records, output, resume)
