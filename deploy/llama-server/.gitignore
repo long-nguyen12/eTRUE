@@ -1,0 +1,2 @@
+# The filled stack.env holds this sandbox's settings; only stack.env.example belongs in git.
+stack.env
