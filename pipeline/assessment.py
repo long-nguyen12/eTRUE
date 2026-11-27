@@ -205,9 +205,12 @@ def _run_agent(runtime, name, components, context, evidence):
     }
     # With constrained decoding the agent can only cite evidence that may decide its assessment.
     citable = [e["id"] for e in _decisive_evidence(evidence, name)]
+    # 4096 for every claim: with Gemma 26B, assessments with many quotes overflowed 2048 tokens
+    # (5 of 433 test records on dev). The prompt keeps 28672 tokens; the largest evidence of
+    # that run took about 23k.
     raw = runtime.generate(
         agent_prompt(name), data,
-        max_new_tokens=min(4096, max(1024, 512 + 384 * len(ids))),
+        max_new_tokens=4096,
         output_model=agent_request_schema(ids, citable, provenance),
     )
     found = validate_output(ProvenanceAgentOutput if provenance else AgentOutput, raw)["assessments"]
