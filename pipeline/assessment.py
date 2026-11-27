@@ -48,11 +48,13 @@ For each claim component, assess every key in its "assessments" template, then d
 - If quotes conflict, set unknown and keep both lists.
 
 # Verdict
-- TRUE: core is supported and no required assessment is unknown or refuted.
-- FALSE: a material assertion or the caption is refuted by quoted evidence.
-- Otherwise NEI. Never decide by counting.
+- Every verdict is TRUE or FALSE; there is no third label.
+- TRUE: the supplied information shows the claim is genuine as stated.
+- FALSE: it shows the claim, a material part of it or its caption is false or misleading.
+- When the information neither confirms nor refutes the claim, choose the label it makes more likely.
+- Never decide by counting.
 - Explanations: one or two short sentences in the claim's language, without URLs or evidence IDs.
-- For NEI, open_questions name the facts that remain unresolved.
+- open_questions name the facts that remain unresolved; use [] when none.
 """
 
 
@@ -109,8 +111,6 @@ def _counted(result):
 
 
 def _verdict_is_grounded(label, results):
-    if label == "NEI":
-        return True
     statuses = [a["status"] for result in results for a in _counted(result).values()]
     if label == "FALSE":
         return "refuted" in statuses
@@ -128,15 +128,6 @@ def _citations(results):
             if assessment["status"] in {"supported", "refuted"}:
                 cited += [c for c in assessment[_decisive_side(assessment["status"])] if c not in cited]
     return cited
-
-
-def _gated_explanation(results):
-    # Why a proposed TRUE or FALSE became NEI: the open or refuted findings behind it.
-    reasons = [
-        a["explanation"] for result in results for a in _counted(result).values()
-        if a["status"] in {"unknown", "refuted"}
-    ]
-    return " ".join(list(dict.fromkeys(reasons))[:2]) or "Insufficient grounded evidence for the proposed rating."
 
 
 def _video_context(store, payload, media_analysis):
@@ -190,12 +181,12 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
                     "assessments": {name: dict(placeholder) for name in names},
                     "provenance_required": False,
                     "explanation": "Explain the component verdict.",
-                    "verdict": "TRUE | FALSE | NEI",
+                    "verdict": "TRUE | FALSE",
                 }
                 for component_id, names in required.items()
             ],
             "explanation": "Explain the overall verdict.",
-            "verdict": "TRUE | FALSE | NEI",
+            "verdict": "TRUE | FALSE",
             "open_questions": [],
         },
     }
@@ -228,33 +219,23 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
                 for pillar in PILLARS
             },
             "provenance_required": decision["provenance_required"],
+            # No gate: the agent's label is final, as in 3MFact. grounded records whether the
+            # checked findings would also have passed the gate of the three-label design.
+            "verdict": decision["verdict"],
             "proposed_verdict": decision["verdict"],
+            "explanation": plain_explanation(decision["explanation"]),
         }
-        grounded = _verdict_is_grounded(decision["verdict"], [result])
-        result["verdict"] = decision["verdict"] if grounded else "NEI"
-        result["explanation"] = (
-            plain_explanation(decision["explanation"]) if grounded else _gated_explanation([result])
-        )
+        result["grounded"] = _verdict_is_grounded(decision["verdict"], [result])
         result["citations"] = _citations([result])
         results.append(result)
 
-    overall = raw["verdict"]
-    grounded = _verdict_is_grounded(overall, results) and not (
-        overall == "TRUE" and any(r["verdict"] != "TRUE" for r in results)
-    )
-    verdict = overall if grounded else "NEI"
-    questions = [plain_explanation(q) for q in raw["open_questions"]]
-    if verdict == "NEI" and not questions:
-        questions = [
-            plain_explanation("What evidence would verify this claim: " + c["text"] + "?")
-            for c in components
-        ]
     return {
         "aggregator_agent": "verdict_agent",
         "component_results": results,
-        "verdict": verdict,
-        "proposed_verdict": overall,
-        "explanation": plain_explanation(raw["explanation"]) if grounded else _gated_explanation(results),
-        "open_questions": questions,
+        "verdict": raw["verdict"],
+        "proposed_verdict": raw["verdict"],
+        "grounded": _verdict_is_grounded(raw["verdict"], results),
+        "explanation": plain_explanation(raw["explanation"]),
+        "open_questions": [plain_explanation(q) for q in raw["open_questions"]],
         "citations": _citations(results),
     }

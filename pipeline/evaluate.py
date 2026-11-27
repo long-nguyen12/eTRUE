@@ -311,6 +311,12 @@ def _print_table(title, rows):
             [confusion["TRUE"][label] for label in PREDICTED_LABELS],
             [confusion["FALSE"][label] for label in PREDICTED_LABELS],
         ))
+        # The TRUE paper's protocol: completed records only, TRUE as the positive class.
+        completed, true = evaluation["completed"], evaluation["completed"]["per_class"]["TRUE"]
+        print("  %s paper metrics on %d completed records: Acc %s, Recall %s, Prec %s, F1 %s" % (
+            info["run"][-40:], completed["records"], completed["accuracy"],
+            true["recall"], true["precision"], true["f1"],
+        ))
 
 
 def main(argv=None):

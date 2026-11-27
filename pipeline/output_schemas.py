@@ -4,7 +4,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, StringConstraints, ValidationError
 
 NonemptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-VerdictLabel = Literal["TRUE", "FALSE", "NEI"]
+# Two mandatory labels, as in the TRUE paper's 3MFact Reasoner.
+VerdictLabel = Literal["TRUE", "FALSE"]
 AssessmentName = Literal["core", "provenance", "source", "date", "location", "motivation"]
 
 
