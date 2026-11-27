@@ -6,7 +6,6 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, StringC
 NonemptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 # Two mandatory labels, as in the TRUE paper's 3MFact Reasoner.
 VerdictLabel = Literal["TRUE", "FALSE"]
-AssessmentName = Literal["core", "provenance", "source", "date", "location", "motivation"]
 
 
 class OutputModel(BaseModel):
@@ -53,12 +52,26 @@ class Assessment(OutputModel):
     refuting_citations: list[Citation]
 
 
+class ComponentAssessment(Assessment):
+    component_id: NonemptyString
+
+
+class ProvenanceAssessment(ComponentAssessment):
+    provenance_required: bool
+
+
+class AgentOutput(OutputModel):
+    assessments: Annotated[list[ComponentAssessment], Field(min_length=1)]
+
+
+class ProvenanceAgentOutput(OutputModel):
+    assessments: Annotated[list[ProvenanceAssessment], Field(min_length=1)]
+
+
 class ComponentVerdict(OutputModel):
     component_id: NonemptyString
-    verdict: VerdictLabel
     explanation: str
-    provenance_required: bool = True
-    assessments: dict[AssessmentName, Assessment]
+    verdict: VerdictLabel
 
 
 class VerdictOutput(OutputModel):
@@ -68,64 +81,56 @@ class VerdictOutput(OutputModel):
     component_verdicts: Annotated[list[ComponentVerdict], Field(min_length=1)]
 
 
-def verdict_request_schema(required: dict[str, list[str]], citable: dict[str, list[str]]) -> dict:
-    # Unlike VerdictOutput, this fixes for constrained decoding each component ID, its assessment
-    # keys and the evidence IDs each assessment may cite, ordered like the response template so
-    # every label follows its assessments.
-    schema = VerdictOutput.model_json_schema()
-    defs, top = schema["$defs"], schema["properties"]
-    component, assessment = defs["ComponentVerdict"]["properties"], defs["Assessment"]["properties"]
+def _object(properties):
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
-    def citations(ids):
-        if not ids:
-            return {"type": "array", "maxItems": 0}
-        citation = {
-            "type": "object",
-            "properties": {"evidence_id": {"enum": list(ids)}, "quote": {"type": "string", "minLength": 1}},
-            "required": ["evidence_id", "quote"],
-            "additionalProperties": False,
-        }
-        return {"type": "array", "items": citation}
 
-    def assessment_schema(name):
-        lists = citations(citable.get(name, []))
-        properties = {
+def _per_component(entries):
+    # llama.cpp reads prefixItems as a fixed-length tuple, one entry per component.
+    return {"type": "array", "prefixItems": entries, "minItems": len(entries), "maxItems": len(entries)}
+
+
+def agent_request_schema(component_ids: list[str], citable: list[str], provenance=False) -> dict:
+    # Unlike AgentOutput, this fixes for constrained decoding each component ID and the evidence
+    # IDs this agent may cite.
+    assessment = Assessment.model_json_schema()["properties"]
+    if citable:
+        citation = _object({"evidence_id": {"enum": list(citable)}, "quote": {"type": "string", "minLength": 1}})
+        citations = {"type": "array", "items": citation}
+    else:
+        citations = {"type": "array", "maxItems": 0}
+    entries = [
+        _object({
+            "component_id": {"const": component_id},
+            **({"provenance_required": {"type": "boolean"}} if provenance else {}),
             "status": assessment["status"],
             "explanation": assessment["explanation"],
-            "supporting_citations": lists,
-            "refuting_citations": lists,
-        }
-        return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+            "supporting_citations": citations,
+            "refuting_citations": citations,
+        })
+        for component_id in component_ids
+    ]
+    return _object({"assessments": _per_component(entries)})
 
-    entries = []
-    for component_id, names in required.items():
-        properties = {
+
+def verdict_request_schema(component_ids: list[str]) -> dict:
+    # Fixes each component ID, ordered like the response template so the overall label comes last.
+    schema = VerdictOutput.model_json_schema()
+    component, top = schema["$defs"]["ComponentVerdict"]["properties"], schema["properties"]
+    entries = [
+        _object({
             "component_id": {"const": component_id},
-            "assessments": {
-                "type": "object",
-                "properties": {name: assessment_schema(name) for name in names},
-                "required": list(names),
-                "additionalProperties": False,
-            },
-            "provenance_required": {"type": "boolean"},
             "explanation": component["explanation"],
             "verdict": component["verdict"],
-        }
-        entries.append({
-            "type": "object", "properties": properties,
-            "required": list(properties), "additionalProperties": False,
         })
-    properties = {
-        # llama.cpp reads prefixItems as a fixed-length tuple, one entry per component.
-        "component_verdicts": {
-            "type": "array", "prefixItems": entries,
-            "minItems": len(entries), "maxItems": len(entries),
-        },
+        for component_id in component_ids
+    ]
+    return _object({
+        "component_verdicts": _per_component(entries),
         "explanation": top["explanation"],
         "verdict": top["verdict"],
         "open_questions": top["open_questions"],
-    }
-    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+    })
 
 
 def _validation_message(model, error):
