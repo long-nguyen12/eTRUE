@@ -31,10 +31,10 @@ ASSESSMENTS = ("core", *PILLARS)
 AGENT_TASKS = {
     "core": "the asserted event, subject, action and every qualifier in component.text.",
     "provenance": "the documented origin, earlier publication or reuse of this footage. Set provenance_required=true only when the claim asserts creation, authenticity, original source, publication history or reuse.",
-    "source": "who created, published or broadcast the footage, compared with component.attribution. The uploader is not the creator.",
-    "date": "the documented date of the asserted event, or of capture when capture is claimed, compared with component.time.",
-    "location": "the documented place of the depicted event at the claimed specificity, compared with component.location.",
-    "motivation": "the documented original caption or framing of the video, compared with component.context. Never infer intent.",
+    "source": "who created, published or broadcast the footage, compared with component.attribution, or, when that is null, with any creator or publisher component.text implies. The uploader is not the creator.",
+    "date": "the documented date of the asserted event, or of capture when capture is claimed, compared with component.time, or, when that is null, with the timing component.text implies, such as old footage shown as a current event.",
+    "location": "the documented place of the depicted event at the claimed specificity, compared with component.location, or, when that is null, with any place component.text implies.",
+    "motivation": "the documented original caption or framing of the video, compared with component.context, or, when that is null, with the framing of component.text. Never infer intent.",
 }
 
 EVIDENCE_RULES = """
@@ -60,10 +60,15 @@ CITATION_RULES = """
 
 def agent_prompt(name):
     citable = "retrieved_page and platform_metadata items" if name == "source" else "retrieved_page items"
+    unstated = (
+        "- If component.text neither states nor implies anything about " + name + ", set unknown.\n"
+        if name in PILLAR_DIMENSIONS else ""
+    )
     return (
         "\nYou are " + name + "_agent for a video fact-check. Return only a JSON object matching response_template.\n"
         "\n# Task\nFor each claim component, assess " + name + " only: " + AGENT_TASKS[name] + "\n"
-        "- Other agents assess the other aspects, and verdict_agent decides the labels.\n"
+        + unstated
+        + "- Other agents assess the other aspects, and verdict_agent decides the labels.\n"
         + EVIDENCE_RULES + CITATION_RULES.replace("CITABLE", citable)
     )
 
@@ -75,6 +80,7 @@ You are verdict_agent for a video fact-check. Return only a JSON object matching
 Decide each component verdict, then the overall verdict.
 - checked_assessments hold the findings of the core and pillar agents after their quotes were checked: supported and refuted findings rest on exact quotes from retrieved evidence, and unknown means no quote held.
 - Weigh these findings together with the supplied evidence and video_context.
+- asserted_by_claim is false when the claim states nothing about that aspect; the agent then checked only what the claim implies.
 """ + EVIDENCE_RULES + """
 # Verdict
 - Every verdict is TRUE or FALSE; there is no third label.
@@ -90,18 +96,10 @@ Decide each component verdict, then the overall verdict.
 def empty_assessment(applicable=True):
     return {
         "status": "unknown" if applicable else "not_applicable",
-        "explanation": UNGROUNDED if applicable else "The claim does not assert this dimension.",
+        "explanation": UNGROUNDED if applicable else "Left out by --ablate.",
         "supporting_citations": [],
         "refuting_citations": [],
     }
-
-
-def required_assessments(component, ablate=()):
-    pillars = [
-        pillar for pillar in PILLARS
-        if pillar not in ablate and (pillar == "provenance" or component.get(PILLAR_DIMENSIONS[pillar]))
-    ]
-    return ["core", *pillars]
 
 
 def _decisive_evidence(evidence, pillar):
@@ -129,31 +127,30 @@ def _checked(raw, evidence, pillar):
     return checked
 
 
-def _counted(result):
-    # An unknown provenance counts only when the claim is about the footage's origin.
+def _findings(result):
+    # Every agent's finding; only a pillar left out by --ablate is not_applicable.
     return {
         name: assessment
         for name, assessment in {"core": result["core_assessment"], **result["pillar_assessments"]}.items()
         if assessment["status"] != "not_applicable"
-        and (name != "provenance" or result["provenance_required"])
     }
 
 
 def _verdict_is_grounded(label, results):
-    statuses = [a["status"] for result in results for a in _counted(result).values()]
+    # The gate of the three-label design. A refuted finding always counts; an unknown one only
+    # where the claim makes that assertion.
+    findings = [a for result in results for a in _findings(result).values()]
     if label == "FALSE":
-        return "refuted" in statuses
-    return (
-        all(result["core_assessment"]["status"] == "supported" for result in results)
-        and "unknown" not in statuses
-        and "refuted" not in statuses
+        return any(a["status"] == "refuted" for a in findings)
+    return all(result["core_assessment"]["status"] == "supported" for result in results) and not any(
+        a["status"] == "refuted" or (a["status"] == "unknown" and a["asserted_by_claim"]) for a in findings
     )
 
 
 def _citations(results):
     cited = []
     for result in results:
-        for assessment in _counted(result).values():
+        for assessment in _findings(result).values():
             if assessment["status"] in {"supported", "refuted"}:
                 cited += [c for c in assessment[_decisive_side(assessment["status"])] if c not in cited]
     return cited
@@ -189,7 +186,7 @@ def _video_context(store, payload, media_analysis):
 
 
 def _run_agent(runtime, name, components, context, evidence):
-    # One call assesses this agent's aspect of every component that requires it.
+    # One call assesses this agent's aspect of every claim component.
     ids = [c["id"] for c in components]
     provenance = name == "provenance"
     placeholder = {
@@ -228,8 +225,8 @@ def _decide(runtime, components, results, context, evidence):
             {
                 "component_id": result["component_id"],
                 "assessments": {
-                    name: {key: assessment[key] for key in ("status", "explanation", *SIDES)}
-                    for name, assessment in _counted(result).items()
+                    name: {key: assessment[key] for key in ("asserted_by_claim", "status", "explanation", *SIDES)}
+                    for name, assessment in _findings(result).items()
                 },
             }
             for result in results
@@ -260,24 +257,29 @@ def _decide(runtime, components, results, context, evidence):
 
 
 def judge_claim(components, store, runtime, payload=None, media_analysis=None, ablate=()):
-    # The core agent and each applicable pillar agent assess every component in one call each;
-    # code keeps only their grounded findings, and verdict_agent decides the labels from them.
-    required = {c["id"]: required_assessments(c, ablate) for c in components}
+    # core_agent and every pillar agent not left out by --ablate assess every component, one call
+    # each; code keeps only their grounded findings, and verdict_agent decides from all of them.
     context = _video_context(store, payload or {}, media_analysis)
     evidence = sorted(store.items, key=lambda e: EVIDENCE_ORDER.get(e["type"], 4))
-    checked = {component_id: {} for component_id in required}
-    provenance_required = dict.fromkeys(required, False)
+    checked = {component["id"]: {} for component in components}
+    provenance_required = dict.fromkeys(checked, False)
     for name in ASSESSMENTS:
-        selected = [c for c in components if name in required[c["id"]]]
-        if not selected:
+        if name in ablate:
             continue
-        found = _run_agent(runtime, name, selected, context, evidence)
+        found = _run_agent(runtime, name, components, context, evidence)
         # Citations hold only against the evidence that fitted this agent's prompt.
         shown = [e for e in store.items if e["id"] in runtime.last_evidence_ids]
-        for component_id, raw in found.items():
-            checked[component_id][name] = _checked(raw, shown, name)
+        for component in components:
+            raw = found[component["id"]]
             if name == "provenance":
-                provenance_required[component_id] = raw["provenance_required"]
+                provenance_required[component["id"]] = raw["provenance_required"]
+            checked[component["id"]][name] = {
+                **_checked(raw, shown, name),
+                # Whether the claim makes this assertion; provenance_required says so for provenance.
+                "asserted_by_claim": raw["provenance_required"] if name == "provenance" else (
+                    name == "core" or bool(component.get(PILLAR_DIMENSIONS[name]))
+                ),
+            }
 
     results = [
         {
@@ -289,7 +291,7 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
             },
             "provenance_required": provenance_required[component_id],
         }
-        for component_id in required
+        for component_id in checked
     ]
     raw, decisions = _decide(runtime, components, results, context, evidence)
     for result in results:
