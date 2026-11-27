@@ -1,0 +1,44 @@
+# llama.cpp server (llama-server) on the Universite de Tours research sandbox (Portainer), for the
+# pipeline's ETRUE_LLM_URL (gemma branch). Deploy on the GPU2 environment (RTX A6000 48 GB) as a stack
+# named <PREFIX>-llm; variables are listed in stack.env.example. Steps are in README.md.
+# Every variable has a default, because Portainer rejected ${VAR:?} as missing on deploy.
+# From the university network or VPN: ETRUE_LLM_URL=http://<node-ip>:<LLM_PORT> (GPU2: 10.108.44.30).
+# The GPU is shared: stop the stack after a run.
+version: "3"
+
+services:
+  llm:
+    # CUDA 12.8 build: needs a driver of 525 or newer (CUDA minor-version compatibility).
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: "${PREFIX:-hnguyen}-llm"
+    restart: unless-stopped
+    environment:
+      # One GPU (default 0): the node has two, and the model fits on one.
+      NVIDIA_VISIBLE_DEVICES: "${NVIDIA_VISIBLE_DEVICES:-0}"
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # Skip the image's cuda>=12.8 start-up check, which a 535 driver can fail.
+      NVIDIA_DISABLE_REQUIRE: "1"
+      # -hf downloads into the volume, so a restart does not download the model again.
+      LLAMA_CACHE: /models
+      HF_HOME: /models/huggingface
+    # Request the GPU explicitly: with NVIDIA_VISIBLE_DEVICES alone, llama.cpp found no GPU on GPU2.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${NVIDIA_VISIBLE_DEVICES:-0}"]
+              capabilities: [gpu]
+    # Same flags as the local run in RUNS.md section 8; -hf also downloads the mmproj.
+    # -dev CUDA0 makes the server exit when CUDA is unusable instead of running on the CPU.
+    # The image listens on 0.0.0.0:8080, and its healthcheck uses that port.
+    command: ["-hf", "${LLM_MODEL:-unsloth/gemma-4-E4B-it-GGUF:Q8_0}", "-c", "32768", "-np", "1", "-ngl", "all", "-dev", "CUDA0"]
+    ports:
+      - "${LLM_PORT:-32012}:8080"
+    volumes:
+      - models:/models
+
+volumes:
+  models:
+    external:
+      name: "${PREFIX:-hnguyen}-llm-models"
