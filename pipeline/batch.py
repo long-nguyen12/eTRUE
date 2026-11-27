@@ -86,6 +86,7 @@ def run_true_test(
     items = list_test_ids(dataset_root, limit, ids_file)
     started = time.perf_counter()
     runtime = QwenRuntime(Path(model_cache), model)
+    print("Model:", runtime.model_name, "(llama-server " + runtime.url + ")" if runtime.url else "")
     report = {
         "dataset": str(dataset_root),
         "model": runtime.model_name,

@@ -209,7 +209,7 @@ def verify_claim(
             }
             try:
                 media["analysis"] = runtime.analyze_frames(media["frames"])
-                if media["frames"]:
+                if media["analysis"].get("status") == "ok":
                     observation = json.dumps(
                         {
                             k: v

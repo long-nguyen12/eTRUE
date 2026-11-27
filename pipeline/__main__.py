@@ -27,7 +27,7 @@ def main(argv=None):
     parser.add_argument(
         "--model",
         help="Multimodal model for text and vision, e.g. Qwen/Qwen3.5-4B or Qwen/Qwen3.5-9B "
-        "(default: stages.MODELS['text'])",
+        "(default: the model llama-server serves when ETRUE_LLM_URL is set, else stages.MODELS['text'])",
     )
     parser.add_argument(
         "--resume",

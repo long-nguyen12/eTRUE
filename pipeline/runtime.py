@@ -10,7 +10,7 @@ import torch
 from transformers import AutoModelForMultimodalLM, AutoTokenizer
 from stages import MODELS
 from stages.vision import VISION_PROMPT, evenly_spaced, normalize_vision_analysis
-from utils.llm_server import chat, check_server, complete, server_url
+from utils.llm_server import chat, check_server, complete, served_model_id, server_has_vision, server_url
 
 from .output_schemas import VisionOutput, parse_json_object, validate_output
 
@@ -75,15 +75,17 @@ def _evidence_ids(items):
 class QwenRuntime:
     def __init__(self, model_cache: Path, model_id: str | None = None):
         self.model_cache = Path(model_cache)
-        # One multimodal model serves text and vision (e.g. Qwen/Qwen3.5-4B or -9B).
-        self.model_name = model_id or MODELS["text"]
+        # With ETRUE_LLM_URL set, llama-server generates and only the tokenizer is loaded here.
+        self.url = server_url()
+        # One multimodal model serves text and vision (e.g. Qwen/Qwen3.5-4B or -9B). Without
+        # --model, a llama-server run uses the served model's tokenizer and chat template.
+        self.model_name = model_id or (served_model_id(self.url) if self.url else MODELS["text"])
         self.model = self.tokenizer = self.processor = None
         self.model_id = None
         self.last_evidence_ids = []
         self.device = "cuda:0"
-        # With ETRUE_LLM_URL set, llama-server generates and only the tokenizer is loaded here.
-        self.url = server_url()
         self.server_model = None
+        self.vision = True
 
     def _load_model(self, model_id):
         if self.url or (self.model is not None and self.model_id == model_id):
@@ -115,6 +117,7 @@ class QwenRuntime:
             raise
         if self.url:
             self.server_model = check_server(self.url, self.tokenizer, CONTEXT_TOKENS)
+            self.vision = server_has_vision(self.url)
 
     def unload(self):
         self.model = self.tokenizer = self.processor = None
@@ -198,6 +201,13 @@ class QwenRuntime:
                 **normalize_vision_analysis({}),
                 "status": "no_keyframes",
                 "frames": [],
+            }
+        if not self.vision:
+            # A text-only served model: keyframes are left out instead of failing every record.
+            return {
+                **normalize_vision_analysis({}),
+                "status": "no_vision_model",
+                "frames": [str(frame) for frame in selected],
             }
         images = []
         inputs = None
