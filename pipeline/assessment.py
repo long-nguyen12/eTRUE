@@ -29,12 +29,21 @@ EVIDENCE_ORDER = {"retrieved_page": 0, "platform_metadata": 1, "archive_record":
 ASSESSMENTS = ("core", *PILLARS)
 # What each assessment agent checks in a claim component.
 AGENT_TASKS = {
-    "core": "the asserted event, subject, action and every qualifier in component.text.",
+    "core": "the asserted event, subject, action and their qualifiers in component.text. When, where and by whom the footage was made, its origin and its original framing are other agents' aspects.",
     "provenance": "the documented origin, earlier publication or reuse of this footage. Set provenance_required=true only when the claim asserts creation, authenticity, original source, publication history or reuse.",
     "source": "who created, published or broadcast the footage, compared with component.attribution, or, when that is null, with any creator or publisher component.text implies. The uploader is not the creator.",
-    "date": "the documented date of the asserted event, or of capture when capture is claimed, compared with component.time, or, when that is null, with the timing component.text implies, such as old footage shown as a current event.",
-    "location": "the documented place of the depicted event at the claimed specificity, compared with component.location, or, when that is null, with any place component.text implies.",
+    "date": "when this footage was recorded, compared with component.time, or, when that is null, with the timing component.text implies, such as old footage shown as a current event. A report of a similar or related event does not date this footage; a documented earlier publication of this footage refutes a later claimed time.",
+    "location": "where this footage was recorded, at the claimed specificity, compared with component.location, or, when that is null, with any place component.text implies. A report of a similar event does not place this footage.",
     "motivation": "the documented original caption or framing of the video, compared with component.context, or, when that is null, with the framing of component.text. Never infer intent.",
+}
+# What each agent's statuses and citations are about.
+ASPECTS = {
+    "core": "the asserted event",
+    "provenance": "the origin of this footage",
+    "source": "the creator or first publisher of this footage",
+    "date": "the recording date of this footage",
+    "location": "the recording place of this footage",
+    "motivation": "the original caption or framing of this footage",
 }
 
 EVIDENCE_RULES = """
@@ -49,9 +58,9 @@ EVIDENCE_RULES = """
 
 CITATION_RULES = """
 # Statuses and citations
-- supported: quotes directly establish the assertion. refuted: quotes directly establish an incompatible fact. Otherwise unknown.
+- supported: quotes directly establish ASPECT as the component states or implies it. refuted: quotes directly establish a fact about ASPECT that is incompatible with the component. Otherwise unknown.
 - Nonmention, topic overlap and absence from frames never refute.
-- supporting_citations hold quotes that agree with the assertion; refuting_citations hold quotes that contradict it.
+- supporting_citations hold quotes that agree with the component about ASPECT; refuting_citations hold quotes that contradict it.
 - A citation is {"evidence_id": "...", "quote": "..."}; the quote is an exact substring of that item's observation.
 - Cite only CITABLE. Other evidence is context, never a citation.
 - If quotes conflict, set unknown and keep both lists.
@@ -69,7 +78,7 @@ def agent_prompt(name):
         "\n# Task\nFor each claim component, assess " + name + " only: " + AGENT_TASKS[name] + "\n"
         + unstated
         + "- Other agents assess the other aspects, and verdict_agent decides the labels.\n"
-        + EVIDENCE_RULES + CITATION_RULES.replace("CITABLE", citable)
+        + EVIDENCE_RULES + CITATION_RULES.replace("CITABLE", citable).replace("ASPECT", ASPECTS[name])
     )
 
 
@@ -189,12 +198,13 @@ def _run_agent(runtime, name, components, context, evidence):
     # One call assesses this agent's aspect of every claim component.
     ids = [c["id"] for c in components]
     provenance = name == "provenance"
+    # Same key order as agent_request_schema: quotes, then explanation, then status.
     placeholder = {
-        **({"provenance_required": False} if provenance else {}),
-        "status": "supported | refuted | unknown",
-        "explanation": "One sentence on what the quotes establish.",
         "supporting_citations": [],
         "refuting_citations": [],
+        "explanation": "One sentence on what the quotes establish about " + ASPECTS[name] + ".",
+        **({"provenance_required": False} if provenance else {}),
+        "status": "supported | refuted | unknown",
     }
     data = {
         "agent": name + "_agent",

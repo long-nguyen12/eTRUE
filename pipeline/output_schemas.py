@@ -94,19 +94,26 @@ def agent_request_schema(component_ids: list[str], citable: list[str], provenanc
     # Unlike AgentOutput, this fixes for constrained decoding each component ID and the evidence
     # IDs this agent may cite.
     assessment = Assessment.model_json_schema()["properties"]
+    # Caps from the E4B test run: no explanation over 400 characters, 1.1% of quotes over 500 and
+    # 0.8% of citation lists over 4. A looping agent stops long before 4096 tokens, and a cut quote
+    # is still an exact substring.
     if citable:
-        citation = _object({"evidence_id": {"enum": list(citable)}, "quote": {"type": "string", "minLength": 1}})
-        citations = {"type": "array", "items": citation}
+        citation = _object({
+            "evidence_id": {"enum": list(citable)},
+            "quote": {"type": "string", "minLength": 1, "maxLength": 500},
+        })
+        citations = {"type": "array", "items": citation, "maxItems": 4}
     else:
         citations = {"type": "array", "maxItems": 0}
+    # Quotes, then the explanation, then the status: the agent picks its evidence before its label.
     entries = [
         _object({
             "component_id": {"const": component_id},
-            **({"provenance_required": {"type": "boolean"}} if provenance else {}),
-            "status": assessment["status"],
-            "explanation": assessment["explanation"],
             "supporting_citations": citations,
             "refuting_citations": citations,
+            "explanation": {**assessment["explanation"], "maxLength": 400},
+            **({"provenance_required": {"type": "boolean"}} if provenance else {}),
+            "status": assessment["status"],
         })
         for component_id in component_ids
     ]
