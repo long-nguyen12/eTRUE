@@ -13,7 +13,7 @@ from stages.search_clients import (
     select_keyframes,
     text_search,
 )
-from stages.web import wayback_earliest
+from stages.web import save_thumbnail, wayback_earliest
 from utils.errors import StopRun
 from utils.json_ld import _date_value, json_ld_nodes, public_http_url
 from utils.media_metadata import CORE_METADATA_FIELDS, extract_media
@@ -357,7 +357,7 @@ def _platform_metadata(post_url, session, errors):
         or is_factcheck_text(" ".join(str(value) for value in metadata.values()))
     ):
         return None
-    return metadata, {field: sources[field] for field in metadata if field in sources}
+    return metadata, {field: sources[field] for field in metadata if field in sources}, raw.get("thumbnail_url")
 
 
 def build_queries(payload, components, media):
@@ -391,7 +391,7 @@ def build_queries(payload, components, media):
     ]
 
 
-def collect_evidence(payload, components, media, store, errors):
+def collect_evidence(payload, components, media, store, errors, work_dir):
     from dotenv import load_dotenv
 
     load_dotenv()
@@ -404,6 +404,7 @@ def collect_evidence(payload, components, media, store, errors):
     attempts = {"metadata": 0, "web": 0, "social": 0, "image": 0}
     limits = {"metadata": 4, "web": 3, "social": 4, "image": 4}
     archive_urls = []
+    thumbnail = None
 
     def page_for(url, *, purpose="web"):
         if not _allowed_url(url):
@@ -461,7 +462,15 @@ def collect_evidence(payload, components, media, store, errors):
             page_for(post_url, purpose="metadata")
             found = _platform_metadata(post_url, session, errors)
             if found:
-                metadata, field_sources = found
+                metadata, field_sources, thumbnail_url = found
+                if thumbnail_url and _allowed_url(thumbnail_url):
+                    # Downloaded now because Instagram, TikTok and Facebook thumbnail URLs expire.
+                    try:
+                        thumbnail = save_thumbnail(thumbnail_url, session, Path(work_dir))
+                    except ImportError:
+                        raise
+                    except Exception as error:
+                        _error(errors, "retrieval.thumbnail", error)
                 store.add(
                     "platform_metadata",
                     post_url,
@@ -506,12 +515,13 @@ def collect_evidence(payload, components, media, store, errors):
                         canonical_url=page["canonical_url"],
                     )
 
-        frames = [Path(frame) for frame in media.get("frames") or []]
-        if vision_key and frames:
+        # The post thumbnail is the image that platforms and search engines index, so it goes
+        # first; keyframes fill the remaining places (three images in total).
+        images = [thumbnail] if thumbnail else []
+        images += select_keyframes([Path(frame) for frame in media.get("frames") or []], 3 - len(images))
+        if vision_key and images:
             try:
-                image_search = google_image_matches(
-                    session, vision_key, select_keyframes(frames, maximum=3)
-                )
+                image_search = google_image_matches(session, vision_key, images)
                 for message in image_search.get("errors") or []:
                     _error(errors, "retrieval.image", message)
                 for item in image_search.get("pages") or []:

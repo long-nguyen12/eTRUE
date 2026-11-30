@@ -245,7 +245,7 @@ def verify_claim(
                         verified=False,
                     )
             stage = "retrieval"
-            collect_evidence(payload, components, media, store, errors)
+            collect_evidence(payload, components, media, store, errors, work_dir)
             if save_evidence is not None:
                 # Everything the pillar and verdict agents consume, so another model or
                 # budget can later judge exactly the same evidence.
