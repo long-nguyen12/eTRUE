@@ -28,7 +28,9 @@ SIDES = ("supporting_citations", "refuting_citations")
 UNGROUNDED = "Insufficient independently grounded evidence."
 CONFLICT = "Supporting and refuting evidence remain in conflict."
 # Decisive evidence first, so it survives when the prompt budget drops trailing items.
-EVIDENCE_ORDER = {"retrieved_page": 0, "platform_metadata": 1, "archive_record": 2, "keyframe_analysis": 3}
+EVIDENCE_ORDER = {
+    "retrieved_page": 0, "platform_metadata": 1, "geocoder_result": 1, "archive_record": 2, "keyframe_analysis": 3,
+}
 # Pillars that may also cite the Wayback record of the video's own URL: it shows the video was
 # online by that date, so an earlier snapshot refutes a later claimed time.
 ARCHIVE_PILLARS = ("provenance", "date")
@@ -40,7 +42,7 @@ AGENT_TASKS = {
     "provenance": "the documented origin, earlier publication or reuse of this footage. Set provenance_required=true only when the claim asserts creation, authenticity, original source, publication history or reuse.",
     "source": "who created, published or broadcast the footage, compared with component.attribution, or, when that is null, with any creator or publisher component.text implies. The uploader is not the creator.",
     "date": "when this footage was recorded, compared with component.time, or, when that is null, with the timing component.text implies, such as old footage shown as a current event. A report of a similar or related event does not date this footage; a documented earlier publication of this footage refutes a later claimed time.",
-    "location": "where this footage was recorded, at the claimed specificity, compared with component.location, or, when that is null, with any place component.text implies. A report of a similar event does not place this footage.",
+    "location": "where this footage was recorded, at the claimed specificity, compared with component.location, or, when that is null, with any place component.text implies. A report of a similar event does not place this footage. geocoder_result items place the claimed place and the places named in the video or retrieved pages on the map (city, state, country) and give their relation to the claimed place: use them to compare places, never as proof of where this footage was recorded.",
     "motivation": "the documented original caption or framing of the video, compared with component.context, or, when that is null, with the framing of component.text. Never infer intent.",
 }
 # What each agent's statuses and citations are about.
@@ -320,13 +322,17 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
     # each; code keeps only their grounded findings, and verdict_agent decides from all of them.
     context = _video_context(store, payload or {}, media_analysis)
     evidence = sorted(store.items, key=lambda e: EVIDENCE_ORDER.get(e["type"], 4))
+    # Geocoder results are location_agent's context only.
+    general = [e for e in evidence if e["type"] != "geocoder_result"]
     video_archives = _video_archive_ids(store.items, payload)
     checked = {component["id"]: {} for component in components}
     provenance_required = dict.fromkeys(checked, False)
     for name in ASSESSMENTS:
         if name in ablate:
             continue
-        found = _run_agent(runtime, name, components, context, evidence, video_archives)
+        found = _run_agent(
+            runtime, name, components, context, evidence if name == "location" else general, video_archives
+        )
         # Citations hold only against the evidence that fitted this agent's prompt.
         shown = [e for e in store.items if e["id"] in runtime.last_evidence_ids]
         for component in components:
@@ -353,7 +359,7 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
         }
         for component_id in checked
     ]
-    raw, decisions = _decide(runtime, components, results, context, evidence)
+    raw, decisions = _decide(runtime, components, results, context, general)
     for result in results:
         decision = decisions[result["component_id"]]
         result.update(

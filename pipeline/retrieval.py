@@ -1,8 +1,9 @@
 import json
 import os
 import re
+from functools import lru_cache
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -13,12 +14,17 @@ from stages.search_clients import (
     select_keyframes,
     text_search,
 )
+from stages.geocode import classify_location_mismatch, geocode
+from stages.location import load_recognizer
+from stages.location_extraction import extract_candidates
 from stages.web import save_thumbnail, wayback_earliest
 from utils.errors import StopRun
 from utils.json_ld import _date_value, json_ld_nodes, public_http_url
 from utils.media_metadata import CORE_METADATA_FIELDS, extract_media
 from utils.ytdlp import cookie_file_from_env
 
+# Nominatim allows one request per second, so a claim gets at most this many place lookups.
+MAX_GEOCODED_PLACES = 6
 FACTCHECK_DOMAINS = {
     "snopes.com",
     "politifact.com",
@@ -577,5 +583,82 @@ def collect_evidence(payload, components, media, store, errors, work_dir):
                 raise
             except Exception as error:
                 _error(errors, "retrieval.archive", error)
+
+        try:
+            _geocode_places(components, media, store, errors, session)
+        except ImportError:
+            raise
+        except Exception as error:
+            _error(errors, "retrieval.geocode", error)
     finally:
         session.close()
+
+
+@lru_cache(maxsize=1)
+def _place_recognizer():
+    # The NER model of the enrichment location stage, loaded once per run.
+    return load_recognizer()
+
+
+def _geocode_places(components, media, store, errors, session):
+    # Puts the places named in the claim, the video and the retrieved pages on the map, so that
+    # location_agent can compare them with the claimed place. Geocoding never shows where the
+    # footage was recorded, so these items are context, not citable evidence.
+    analysis = media.get("analysis") or {}
+    vision_places = [*(analysis.get("candidate_locations") or []), *(analysis.get("landmarks") or [])]
+    sources = [
+        {"category": "claim", "text": c.get("location") or c["text"], "source": c["id"],
+         "known": (), "support_group": "claim"}
+        for c in components
+    ] + [
+        {"category": "vision", "text": "", "source": "keyframe_analysis",
+         "known": [str(place) for place in vision_places], "support_group": "vision"},
+    ] + [
+        {"category": "retrieved_page", "text": e["observation"], "source": e["id"],
+         "known": (), "support_group": e["id"]}
+        for e in store.items if e["type"] == "retrieved_page"
+    ]
+    candidates = extract_candidates(sources, _place_recognizer())
+    claimed = [c for c in candidates if "claim" in c["sources"]]
+    if not claimed:
+        return  # the claim names no place: there is nothing to compare with
+    selected = (claimed + [c for c in candidates if "claim" not in c["sources"]])[:MAX_GEOCODED_PLACES]
+    claimed_names = [c["name"] for c in claimed]
+    rows = {}
+    for candidate in selected:
+        result = geocode(candidate["name"], session, context=claimed_names)
+        if result.get("error"):
+            _error(errors, "retrieval.geocode", result["error"])
+        rows[candidate["name"]] = result.get("result")
+    for candidate in selected:
+        row = rows[candidate["name"]]
+        if not row:
+            continue
+        address = row.get("address") or {}
+        observation = {
+            "place": candidate["name"],
+            "named_in": candidate["sources"],
+            "named_as_event_place_in": candidate["event_sources"],
+            "geocoded_as": row.get("display_name"),
+            "place_type": row.get("addresstype") or row.get("type"),
+            **{key: address[key] for key in ("city", "county", "state", "country", "country_code") if address.get(key)},
+            "latitude": row.get("lat"),
+            "longitude": row.get("lon"),
+        }
+        if "claim" not in candidate["sources"]:
+            # same, different country, different region or different city; "unknown" means no
+            # level differs, e.g. a city inside the claimed state.
+            observation["relation_to_claimed_place"] = {
+                name: {"unknown": "no mismatch found"}.get(relation, relation)
+                for name in claimed_names
+                if rows.get(name)
+                and (relation := classify_location_mismatch(name, candidate["name"], rows[name], row))
+            }
+        store.add(
+            "geocoder_result",
+            "https://nominatim.openstreetmap.org/search?q=" + quote(candidate["name"]),
+            json.dumps(observation, ensure_ascii=False),
+            method="nominatim",
+            verified=True,
+            query=candidate["name"],
+        )
