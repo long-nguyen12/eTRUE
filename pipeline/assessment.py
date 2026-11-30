@@ -1,7 +1,11 @@
 from copy import deepcopy
 import json
+import re
+from urllib.parse import urlsplit, urlunsplit
 
-from .evidence import validate_citations
+from utils.social_url import normalize_social_url
+
+from .evidence import canonical_source, validate_citations
 from .output_schemas import (
     AgentOutput,
     ProvenanceAgentOutput,
@@ -25,6 +29,9 @@ UNGROUNDED = "Insufficient independently grounded evidence."
 CONFLICT = "Supporting and refuting evidence remain in conflict."
 # Decisive evidence first, so it survives when the prompt budget drops trailing items.
 EVIDENCE_ORDER = {"retrieved_page": 0, "platform_metadata": 1, "archive_record": 2, "keyframe_analysis": 3}
+# Pillars that may also cite the Wayback record of the video's own URL: it shows the video was
+# online by that date, so an earlier snapshot refutes a later claimed time.
+ARCHIVE_PILLARS = ("provenance", "date")
 
 ASSESSMENTS = ("core", *PILLARS)
 # What each assessment agent checks in a claim component.
@@ -68,7 +75,11 @@ CITATION_RULES = """
 
 
 def agent_prompt(name):
-    citable = "retrieved_page and platform_metadata items" if name == "source" else "retrieved_page items"
+    citable = (
+        "retrieved_page and platform_metadata items" if name == "source"
+        else "retrieved_page items and the archive_record items listed in video_archive_ids, which record when this video's own URL was first archived"
+        if name in ARCHIVE_PILLARS else "retrieved_page items"
+    )
     unstated = (
         "- If component.text neither states nor implies anything about " + name + ", set unknown.\n"
         if name in PILLAR_DIMENSIONS else ""
@@ -111,19 +122,52 @@ def empty_assessment(applicable=True):
     }
 
 
-def _decisive_evidence(evidence, pillar):
+def _decisive_evidence(evidence, pillar, video_archives=()):
     # Keyframe analysis is the vision model's own output, so it never decides a finding.
     allowed = {"retrieved_page", "platform_metadata"} if pillar == "source" else {"retrieved_page"}
-    return [e for e in evidence if e["type"] in allowed and e.get("verified")]
+    return [
+        e for e in evidence
+        if e.get("verified") and (
+            e["type"] in allowed or (pillar in ARCHIVE_PILLARS and e["id"] in video_archives)
+        )
+    ]
+
+
+def _post_key(url):
+    # The post a URL names, so that Wayback's youtube.com:80/watch?v=ID&gl=US matches the
+    # requested youtube.com/embed/ID.
+    parts = urlsplit(str(url))
+    parts = parts._replace(netloc=re.sub(r":(?:80|443)$", "", parts.netloc))
+    return canonical_source(normalize_social_url(urlunsplit(parts), resolve_redirects=False))
+
+
+def _video_archive_ids(evidence, payload):
+    # Wayback records whose archived URL names the requested post itself. Archives of other
+    # pages, even on the same host (e.g. youtube.com/undefined, archived in 2007), say nothing
+    # about this video.
+    post_url = (payload or {}).get("post_url")
+    if not post_url:
+        return []
+    post = _post_key(post_url)
+    # Facebook's permalink.php and story.php name a post only by their query, which the
+    # normalizer drops: Wayback then dates the bare endpoint, not this post.
+    parts = urlsplit(post)
+    if parts.hostname == "www.facebook.com" and parts.path.endswith(".php") and not parts.query:
+        return []
+    return [
+        e["id"] for e in evidence
+        if e["type"] == "archive_record" and e.get("verified")
+        and _post_key((e.get("archive") or {}).get("url") or "") == post
+    ]
 
 
 def _decisive_side(status):
     return "refuting_citations" if status == "refuted" else "supporting_citations"
 
 
-def _checked(raw, evidence, pillar):
+def _checked(raw, evidence, pillar, video_archives=()):
     # The agent's finding stands only as far as its citations hold.
-    usable = _decisive_evidence(evidence, pillar)
+    usable = _decisive_evidence(evidence, pillar, video_archives)
     cited = {side: validate_citations(raw[side], usable, decisive=True) for side in SIDES}
     status, explanation = raw["status"], plain_explanation(raw["explanation"])[:1500]
     if cited["supporting_citations"] and cited["refuting_citations"]:
@@ -194,7 +238,7 @@ def _video_context(store, payload, media_analysis):
     return context or None
 
 
-def _run_agent(runtime, name, components, context, evidence):
+def _run_agent(runtime, name, components, context, evidence, video_archives=()):
     # One call assesses this agent's aspect of every claim component.
     ids = [c["id"] for c in components]
     provenance = name == "provenance"
@@ -211,10 +255,12 @@ def _run_agent(runtime, name, components, context, evidence):
         "claim_components": deepcopy(components),
         "video_context": deepcopy(context),
         "evidence": deepcopy(evidence),
+        # Only these agents get the key, so the other agents' prompts stay unchanged.
+        **({"video_archive_ids": list(video_archives)} if name in ARCHIVE_PILLARS else {}),
         "response_template": {"assessments": [{"component_id": i, **placeholder} for i in ids]},
     }
     # With constrained decoding the agent can only cite evidence that may decide its assessment.
-    citable = [e["id"] for e in _decisive_evidence(evidence, name)]
+    citable = [e["id"] for e in _decisive_evidence(evidence, name, video_archives)]
     # 4096 for every claim: with Gemma 26B, assessments with many quotes overflowed 2048 tokens
     # (5 of 433 test records on dev). The prompt keeps 28672 tokens; the largest evidence of
     # that run took about 23k.
@@ -274,12 +320,13 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
     # each; code keeps only their grounded findings, and verdict_agent decides from all of them.
     context = _video_context(store, payload or {}, media_analysis)
     evidence = sorted(store.items, key=lambda e: EVIDENCE_ORDER.get(e["type"], 4))
+    video_archives = _video_archive_ids(store.items, payload)
     checked = {component["id"]: {} for component in components}
     provenance_required = dict.fromkeys(checked, False)
     for name in ASSESSMENTS:
         if name in ablate:
             continue
-        found = _run_agent(runtime, name, components, context, evidence)
+        found = _run_agent(runtime, name, components, context, evidence, video_archives)
         # Citations hold only against the evidence that fitted this agent's prompt.
         shown = [e for e in store.items if e["id"] in runtime.last_evidence_ids]
         for component in components:
@@ -287,7 +334,7 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
             if name == "provenance":
                 provenance_required[component["id"]] = raw["provenance_required"]
             checked[component["id"]][name] = {
-                **_checked(raw, shown, name),
+                **_checked(raw, shown, name, video_archives),
                 # Whether the claim makes this assertion; provenance_required says so for provenance.
                 "asserted_by_claim": raw["provenance_required"] if name == "provenance" else (
                     name == "core" or bool(component.get(PILLAR_DIMENSIONS[name]))
