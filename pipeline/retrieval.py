@@ -611,8 +611,9 @@ def _geocode_places(components, media, store, errors, session):
          "known": (), "support_group": "claim"}
         for c in components
     ] + [
-        {"category": "vision", "text": "", "source": "keyframe_analysis",
-         "known": [str(place) for place in vision_places], "support_group": "vision"},
+        # Places in on-screen text (e.g. "Gare du Nord") often appear only in the OCR output.
+        {"category": "vision", "text": "\n".join(str(line) for line in analysis.get("ocr_text") or []),
+         "source": "keyframe_analysis", "known": [str(place) for place in vision_places], "support_group": "vision"},
     ] + [
         {"category": "retrieved_page", "text": e["observation"], "source": e["id"],
          "known": (), "support_group": e["id"]}
