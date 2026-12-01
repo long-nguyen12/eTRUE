@@ -58,6 +58,29 @@ def validate_payload(payload, base_dir=None):
     return clean
 
 
+# Quote marks and invisible characters a model may rewrite or drop when it copies the claim.
+LOOSE_CHARS = frozenset("'\"\u2018\u2019\u201c\u201d\u200b\u200c\u200d\ufeff")
+
+
+def _claim_passage(text, claim):
+    # The claim's own passage that text copies; quote marks and invisible characters may differ.
+    if text in claim:
+        return text
+    kept = [index for index, char in enumerate(claim) if char not in LOOSE_CHARS]
+    bare = "".join(claim[index] for index in kept)
+    needle = "".join(char for char in text if char not in LOOSE_CHARS)
+    found = bare.find(needle) if needle else -1
+    if found < 0:
+        return None
+    start, end = kept[found], kept[found + len(needle) - 1] + 1
+    # Keep the quote marks that touch the passage, e.g. both ends of a fully quoted claim.
+    while start > 0 and claim[start - 1] in LOOSE_CHARS:
+        start -= 1
+    while end < len(claim) and claim[end] in LOOSE_CHARS:
+        end += 1
+    return claim[start:end]
+
+
 def _normalize_claim(runtime, claim, errors):
     raw = runtime.generate(
         NORMALIZE_PROMPT, {"claim": claim}, max_new_tokens=2048, output_model=ClaimNormalizationOutput
@@ -67,8 +90,8 @@ def _normalize_claim(runtime, claim, errors):
     folded = normalized.casefold()
     output = []
     for index, component in enumerate(components, 1):
-        text = " ".join(component["text"].split())
-        if text not in normalized:
+        text = _claim_passage(" ".join(component["text"].split()), normalized)
+        if text is None:
             raise ValueError("Claim component text must be an exact passage from normalized_claim")
         row = {"id": "claim_" + str(index), "text": text}
         for dimension in DIMENSIONS:

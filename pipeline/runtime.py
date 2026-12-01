@@ -230,7 +230,7 @@ class QwenRuntime:
                 {"role": "user", "content": content},
             ]
             if self.url:
-                raw = _parse_output(*chat(self.url, messages, 512), 512)
+                raw = _parse_output(*chat(self.url, messages, 1024), 1024)
             else:
                 if self.processor is None:
                     self.processor = AutoProcessor.from_pretrained(
@@ -246,7 +246,7 @@ class QwenRuntime:
                     return_dict=True,
                     return_tensors="pt",
                 )
-                raw = self._generate(inputs, self.processor, 512)
+                raw = self._generate(inputs, self.processor, 1024)
             analysis = validate_output(VisionOutput, normalize_vision_analysis(raw))
             return {
                 **analysis,
