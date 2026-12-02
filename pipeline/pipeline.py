@@ -109,7 +109,7 @@ def _normalize_claim(runtime, claim, errors):
 
 
 def _relations(results):
-    relations, trace = [], []
+    relations = []
     for result in results:
         for pillar, assessment in {
             "core": result["core_assessment"],
@@ -130,23 +130,7 @@ def _relations(results):
                             **citation,
                         }
                     )
-            trace.append(
-                {
-                    "component_id": result["component_id"],
-                    "pillar": pillar,
-                    "agent": assessment.get("agent"),
-                    "status": assessment["status"],
-                    "conclusion": assessment["explanation"],
-                    "evidence_ids": list(
-                        dict.fromkeys(
-                            c["evidence_id"]
-                            for key in ("supporting_citations", "refuting_citations")
-                            for c in assessment[key]
-                        )
-                    ),
-                }
-            )
-    return relations, trace
+    return relations
 
 
 def verify_claim(
@@ -172,7 +156,6 @@ def verify_claim(
         "citations": [],
         "evidence": [],
         "evidence_relations": [],
-        "trace": [],
         "status": "error",
         "errors": [],
     }
@@ -308,7 +291,5 @@ def verify_claim(
                 errors.append({"stage": "cleanup", "message": str(error)[:500]})
                 result["status"] = "error"
         result["evidence"] = store.items
-        result["evidence_relations"], result["trace"] = _relations(
-            result["component_results"]
-        )
+        result["evidence_relations"] = _relations(result["component_results"])
     return result
