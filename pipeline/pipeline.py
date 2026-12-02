@@ -5,7 +5,7 @@ from utils.errors import StopRun
 from utils.files import now, write_json
 
 from .assessment import judge_claim
-from .evidence import EvidenceStore
+from .evidence import LOOSE_CHARS, EvidenceStore
 from .media import prepare_media
 from .output_schemas import ClaimNormalizationOutput, validate_output
 from .retrieval import collect_evidence
@@ -56,10 +56,6 @@ def validate_payload(payload, base_dir=None):
     if payload.get("video_path") is not None:
         clean["video_path"] = media_path(payload["video_path"])
     return clean
-
-
-# Quote marks and invisible characters a model may rewrite or drop when it copies the claim.
-LOOSE_CHARS = frozenset("'\"\u2018\u2019\u201c\u201d\u200b\u200c\u200d\ufeff")
 
 
 def _claim_passage(text, claim):

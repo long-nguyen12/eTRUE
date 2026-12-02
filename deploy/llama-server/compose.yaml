@@ -32,7 +32,7 @@ services:
     # Same flags as the local run in RUNS.md section 8; -hf also downloads the mmproj.
     # -dev CUDA0 makes the server exit when CUDA is unusable instead of running on the CPU.
     # The image listens on 0.0.0.0:8080, and its healthcheck uses that port.
-    command: ["-hf", "${LLM_MODEL:-unsloth/gemma-4-E4B-it-GGUF:Q8_0}", "-c", "32768", "-np", "1", "-ngl", "all", "-dev", "CUDA0"]
+    command: ["-hf", "${LLM_MODEL:-unsloth/Qwen3.5-4B-GGUF:BF16}", "-c", "32768", "-np", "1", "-ngl", "all", "-dev", "CUDA0"]
     ports:
       - "${LLM_PORT:-32012}:8080"
     volumes:

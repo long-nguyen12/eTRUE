@@ -2,8 +2,8 @@
 MODELS = {
     "clip": "openai/clip-vit-base-patch32",
     "transcript": "small",
-    "vision": "google/gemma-4-E2B-it",
-    "text": "google/gemma-4-E2B-it",
+    "vision": "Qwen/Qwen3.5-4B",
+    "text": "Qwen/Qwen3.5-4B",
     "location": "dslim/distilbert-NER",
 }
 
