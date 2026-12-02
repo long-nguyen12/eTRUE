@@ -3,7 +3,7 @@ import os
 import re
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -24,50 +24,7 @@ from utils.media_metadata import CORE_METADATA_FIELDS, extract_media
 from utils.ytdlp import cookie_file_from_env
 
 MAX_GEOCODED_PLACES = 6
-FACTCHECK_DOMAINS = {
-    "snopes.com",
-    "politifact.com",
-    "factcheck.org",
-    "fullfact.org",
-    "factcheck.afp.com",
-    "mythdetector.com",
-    "mythdetector.ge",
-    "leadstories.com",
-    "checkyourfact.com",
-}
-FACTCHECK_HANDLES = {
-    "snopes", "politifact", "fullfact", "factcheckorg", "factcheckdotorg",
-    "afpfactcheck", "leadstories", "checkyourfact", "mythdetector",
-}
-FACTCHECK_LABEL = re.compile(
-    r"\bfact[\s_-]?check(?:ing|ed|er|ers)?\b|\bclaim\s*review\b",
-    re.I,
-)
-FACTCHECK_CONCLUSION = re.compile(
-    r"\b(?:snopes|politifact|full\s*fact|factcheck\.org|lead\s*stories|"
-    r"check\s*your\s*fact|myth\s*detector)\b",
-    re.I,
-)
-RATING_CUE = re.compile(
-    r"\b(?:rated|rating|verdict|conclud(?:ed|es)|debunk(?:ed|s)|determined|"
-    r"false|true|misleading|pants on fire|fake|hoax|CGI|computer[\s-]+generated|fabricated)\b",
-    re.I,
-)
-RATING_MARKER = re.compile(
-    r"\b(?:our\s+)?(?:rating|verdict)\s*[:\-\u2013\u2014]\s*(?:(?:mostly|partly|partially)\s+)?"
-    r"(?:true|false|misleading|unverified|mixture|misattributed|pants\s+on\s+fire)\b|"
-    r"\bour\s+rating\s+(?:is\s+)?(?:(?:mostly|partly|partially)\s+)?(?:true|false|misleading)\b|"
-    r"\bwe\s+rate(?:d)?\s+(?:this|the)\s+claim\s+(?:as\s+)?"
-    r"(?:(?:mostly|partly|partially)\s+)?(?:true|false|misleading)\b",
-    re.I,
-)
-FACTCHECK_ATTRIBUTION = re.compile(
-    r"\b(?:sources?|via|published\s+by|originally\s+(?:published|reported)\s+(?:by|at))"
-    r"\s*[:\-]?\s*(?:https?://)?(?:www\.)?"
-    r"(?:snopes|politifact|full\s*fact|factcheck\.org|lead\s*stories|"
-    r"check\s*your\s*fact|myth\s*detector)\b",
-    re.I,
-)
+FACTCHECK_URL = re.compile(r"fact[\W_]*check", re.I)
 PAGE_SHELL = re.compile(
     r"\b(?:this\s+post\s+is\s+only\s+available\s+in\s+the\s+x\s+app|"
     r"scan\s+to\s+get\s+app|sensitive\s+content|log\s+in|sign\s+in|sign\s+up|"
@@ -77,59 +34,11 @@ PAGE_SHELL = re.compile(
 
 
 def is_factcheck_url(url):
-    try:
-        parsed = urlsplit(str(url or ""))
-        host = (parsed.hostname or "").lower().rstrip(".")
-        path = unquote(parsed.path)
-        if host == "web.archive.org":
-            original = re.match(r"/web/[^/]+/(https?://.+)", path)
-            if original:
-                return is_factcheck_url(original.group(1))
-        if host.removeprefix("www.").removeprefix("m.") in {
-            "facebook.com", "x.com", "twitter.com", "tiktok.com",
-            "youtube.com", "instagram.com",
-        }:
-            parts = path.strip("/").split("/")
-            handle = (
-                parts[1] if len(parts) > 1 and parts[0].lower() in {"c", "user", "pages"}
-                else parts[0]
-            )
-            handle = re.sub(r"[^a-z0-9]", "", handle.lower())
-            if handle in FACTCHECK_HANDLES:
-                return True
-        return any(
-            host == domain or host.endswith("." + domain)
-            for domain in FACTCHECK_DOMAINS
-        ) or bool(FACTCHECK_LABEL.search(path))
-    except ValueError:
-        return True
-
-
-def _rates_claims(text):
-    return bool(
-        RATING_MARKER.search(text)
-        or FACTCHECK_ATTRIBUTION.search(text)
-        or (FACTCHECK_CONCLUSION.search(text) and RATING_CUE.search(text))
-    )
-
-
-def is_factcheck_text(value):
-    text = str(value or "")
-    return bool(FACTCHECK_LABEL.search(text)) or _rates_claims(text)
+    return bool(FACTCHECK_URL.search(str(url or "")))
 
 
 def _allowed_url(url):
     return public_http_url(url) and not is_factcheck_url(url)
-
-
-def _factcheck_publisher(*names):
-    for name in names:
-        if not name:
-            continue
-        url = name if public_http_url(name) else "https://" + name
-        if re.sub(r"[^a-z0-9]", "", name.lower()) in FACTCHECK_HANDLES or is_factcheck_url(url):
-            return True
-    return False
 
 
 def _page_content(soup, title, description):
@@ -242,14 +151,8 @@ def _json_ld(soup):
         try:
             structured = json.loads(script.string or script.get_text())
         except (TypeError, ValueError):
-            if re.search(r"ClaimReview", script.get_text(), re.I):
-                return None
             continue
         for node in json_ld_nodes(structured):
-            types = node.get("@type") or []
-            types = [types] if isinstance(types, str) else types
-            if any(str(value).rsplit("/", 1)[-1].rsplit(":", 1)[-1].lower() == "claimreview" for value in types):
-                return None
             nodes.append(node)
     return nodes
 
@@ -269,7 +172,7 @@ def inspect_page(session, url, *, require_body=True):
     og_url = soup.find("meta", attrs={"property": "og:url"})
     source_urls = [canonical_url] + ([urljoin(final_url, og_url["content"])] if og_url and og_url.get("content") else [])
     nodes = _json_ld(soup)
-    if nodes is None or not all(_allowed_url(item) for item in source_urls):
+    if not all(_allowed_url(item) for item in source_urls):
         return None
 
     def meta(*names):
@@ -293,23 +196,13 @@ def inspect_page(session, url, *, require_body=True):
             author = _clean(node_author)
         elif not author and isinstance(node_author, dict):
             author = _clean(node_author.get("name")) or None
-    headers = " ".join(
-        tag.get_text(" ", strip=True) for tag in soup.find_all(["h1", "h2"]) if not tag.find_parent(["nav", "footer"])
-    )
     access_challenge = re.search(
         r"access denied|captcha|just a moment|attention required|sign in to continue", title, re.I
     )
-    if (
-        is_factcheck_text(title + " " + headers)
-        or is_factcheck_text(description)
-        or _factcheck_publisher(site_name, author, meta("article:author"))
-        or (access_challenge and require_body)
-    ):
+    if access_challenge and require_body:
         return None
     for tag in soup.find_all(["script", "style", "noscript", "nav", "footer", "header", "form"]):
         tag.decompose()
-    if _rates_claims(soup.get_text(" ", strip=True)):
-        return None
     body_text = _page_content(soup, title, description)
     body = _clean(body_text) if not access_challenge and _meaningful_body(body_text, title) else ""
     if require_body and not body:
@@ -348,8 +241,6 @@ def _platform_metadata(post_url, session, errors):
         not metadata
         or not all(_allowed_url(raw[field]) for field in ("canonical_url", "webpage_url") if raw.get(field))
         or is_factcheck_url(metadata.get("uploader_profile"))
-        or _factcheck_publisher(str(metadata.get("uploader_name") or ""))
-        or is_factcheck_text(" ".join(str(value) for value in metadata.values()))
     ):
         return None
     return metadata, {field: sources[field] for field in metadata if field in sources}, raw.get("thumbnail_url")
@@ -487,8 +378,6 @@ def collect_evidence(payload, components, media, store, errors, work_dir):
                     ),
                     1000,
                 )
-                if is_factcheck_text(observation):
-                    continue
                 page = page_for(
                     item.get("url"), purpose="social" if "site:" in query else "web"
                 )
@@ -512,8 +401,6 @@ def collect_evidence(payload, components, media, store, errors, work_dir):
                 for message in image_search.get("errors") or []:
                     _error(errors, "retrieval.image", message)
                 for item in image_search.get("pages") or []:
-                    if is_factcheck_text(item.get("title")):
-                        continue
                     page = page_for(item.get("url"), purpose="image")
                     if page:
                         store.add(
