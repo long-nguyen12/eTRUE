@@ -168,9 +168,7 @@ def verify_claim(
         "component_results": [],
         "verdict": "FALSE",  # an error result still gets a binary label
         "confidence": None,
-        "proposed_verdict": None,
         "explanation": "",
-        "open_questions": [],
         "citations": [],
         "evidence": [],
         "evidence_relations": [],

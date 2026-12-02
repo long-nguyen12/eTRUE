@@ -81,7 +81,6 @@ class VerdictOutput(OutputModel):
     verdict: VerdictLabel
     confidence: Confidence
     explanation: str
-    open_questions: list[str]
     component_verdicts: Annotated[list[ComponentVerdict], Field(min_length=1)]
 
 
@@ -126,12 +125,13 @@ def agent_request_schema(component_ids: list[str], citable: list[str], provenanc
 
 def verdict_request_schema(component_ids: list[str]) -> dict:
     # Fixes each component ID, ordered like the response template so the overall label comes last.
+    # Explanations are capped like the assessment agents' (400 characters).
     schema = VerdictOutput.model_json_schema()
     component, top = schema["$defs"]["ComponentVerdict"]["properties"], schema["properties"]
     entries = [
         _object({
             "component_id": {"const": component_id},
-            "explanation": component["explanation"],
+            "explanation": {**component["explanation"], "maxLength": 400},
             "verdict": component["verdict"],
             "confidence": component["confidence"],
         })
@@ -139,10 +139,9 @@ def verdict_request_schema(component_ids: list[str]) -> dict:
     ]
     return _object({
         "component_verdicts": _per_component(entries),
-        "explanation": top["explanation"],
+        "explanation": {**top["explanation"], "maxLength": 400},
         "verdict": top["verdict"],
         "confidence": top["confidence"],
-        "open_questions": top["open_questions"],
     })
 
 

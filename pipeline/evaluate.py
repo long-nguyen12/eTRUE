@@ -150,7 +150,6 @@ def confidence_scores(pairs):
 
 
 def diagnose(results, gold, claim_ids, hosts):
-    proposed, gate, gate_correct = [], Counter(), Counter()
     statuses, reviews, error_stages = defaultdict(Counter), Counter(), Counter()
     pages, confidences = [], []
     leaks = {"url": [], "mention": []}
@@ -177,12 +176,6 @@ def diagnose(results, gold, claim_ids, hosts):
         pages.append(page_count)
         if result.get("confidence") is not None:  # runs before the confidence field have none
             confidences.append((result["confidence"], final == label))
-        if result.get("proposed_verdict"):
-            proposed.append((label, result["proposed_verdict"]))
-            if result["proposed_verdict"] != final:
-                change = result["proposed_verdict"] + " -> " + str(final)
-                gate[change] += 1
-                gate_correct[change] += result["proposed_verdict"] == label
         for component in result.get("component_results") or []:
             assessments = {"core": component["core_assessment"], **component["pillar_assessments"]}
             for pillar, assessment in assessments.items():
@@ -192,12 +185,6 @@ def diagnose(results, gold, claim_ids, hosts):
                 if prior != status:
                     reviews[pillar + ": " + prior + " -> " + status] += 1
     return {
-        # The verdict agent's label before the grounding check, on completed results.
-        "proposed": score(proposed),
-        "gate_changes": {
-            change: {"records": count, "proposed_correct": gate_correct[change]}
-            for change, count in gate.most_common()
-        },
         "assessment_statuses": {pillar: dict(counts) for pillar, counts in statuses.items()},
         "review_changes": dict(reviews.most_common()),
         "error_stages": dict(error_stages.most_common()),
@@ -212,15 +199,10 @@ def diagnose(results, gold, claim_ids, hosts):
 
 def _print_diagnostics(info, evaluation, diagnostics):
     print("\nDiagnostics: " + info["run"][-60:])
-    gated, proposed = evaluation["completed"], diagnostics["proposed"]
-    for name, metrics in (("after gate", gated), ("before gate", proposed)):
-        print("  %-11s records=%s accuracy=%s macroF1=%s" % (
-            name, metrics["records"], metrics["accuracy"], metrics["macro_f1"],
-        ))
-    for change, row in diagnostics["gate_changes"].items():
-        print("  gate %s: %d records, %d had a correct proposal" % (
-            change, row["records"], row["proposed_correct"],
-        ))
+    completed = evaluation["completed"]
+    print("  completed records=%s accuracy=%s macroF1=%s" % (
+        completed["records"], completed["accuracy"], completed["macro_f1"],
+    ))
     pages = diagnostics["retrieved_pages"]
     print("  retrieved pages: mean %s, none in %d records" % (pages["mean"], pages["records_without"]))
     confidence = diagnostics["confidence"]

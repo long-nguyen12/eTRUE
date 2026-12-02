@@ -111,7 +111,6 @@ Decide each component verdict, then the overall verdict.
 - confidence: how likely that verdict is right, an integer from 50 (either label is as likely) to 100 (certain). Give one with every verdict.
 - Never decide by counting.
 - Explanations: one or two short sentences in the claim's language, without URLs or evidence IDs.
-- open_questions name the facts that remain unresolved; use [] when none.
 """
 
 
@@ -189,17 +188,6 @@ def _findings(result):
         for name, assessment in {"core": result["core_assessment"], **result["pillar_assessments"]}.items()
         if assessment["status"] != "not_applicable"
     }
-
-
-def _verdict_is_grounded(label, results):
-    # The gate of the three-label design. A refuted finding always counts; an unknown one only
-    # where the claim makes that assertion.
-    findings = [a for result in results for a in _findings(result).values()]
-    if label == "FALSE":
-        return any(a["status"] == "refuted" for a in findings)
-    return all(result["core_assessment"]["status"] == "supported" for result in results) and not any(
-        a["status"] == "refuted" or (a["status"] == "unknown" and a["asserted_by_claim"]) for a in findings
-    )
 
 
 def _citations(results):
@@ -306,7 +294,6 @@ def _decide(runtime, components, results, context, evidence):
             "explanation": "Explain the overall verdict.",
             "verdict": "TRUE | FALSE",
             "confidence": "50-100",
-            "open_questions": [],
         },
     }
     raw = runtime.generate(
@@ -367,14 +354,11 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
     for result in results:
         decision = decisions[result["component_id"]]
         result.update(
-            # No gate: the agent's label is final, as in 3MFact. grounded records whether the
-            # checked findings would also have passed the gate of the three-label design.
+            # No gate: the agent's label is final, as in 3MFact.
             verdict=decision["verdict"],
             confidence=decision["confidence"],
-            proposed_verdict=decision["verdict"],
             explanation=plain_explanation(decision["explanation"]),
         )
-        result["grounded"] = _verdict_is_grounded(decision["verdict"], [result])
         result["citations"] = _citations([result])
 
     return {
@@ -382,9 +366,6 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
         "component_results": results,
         "verdict": raw["verdict"],
         "confidence": raw["confidence"],
-        "proposed_verdict": raw["verdict"],
-        "grounded": _verdict_is_grounded(raw["verdict"], results),
         "explanation": plain_explanation(raw["explanation"]),
-        "open_questions": [plain_explanation(q) for q in raw["open_questions"]],
         "citations": _citations(results),
     }
