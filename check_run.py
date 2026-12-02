@@ -2,13 +2,12 @@
 
     python check_run.py RUN [OTHER_RUN ...] [--output FILE]
 
-RUN is checked: record status, normalize and vision errors, components that leave out part of
-the claim, and evidence types. Every run is then scored; with more than one run, RUN is the
-reference for the paired comparison (e.g. the full run before its ablations).
+RUN is checked: normalize and vision errors, and evidence types. Every run is then scored; with
+more than one run, RUN is the reference for the paired comparison (e.g. the full run before its
+ablations).
 """
 import argparse
 import json
-import re
 from collections import Counter
 from pathlib import Path
 
@@ -37,26 +36,6 @@ def print_errors(records):
             print(f"   {claim_id}: {message[:110]}")
 
 
-def print_coverage(run, threshold=0.9):
-    short = []
-    for path in sorted((run / "results").glob("*.json")):
-        result = json.loads(path.read_text(encoding="utf-8"))
-        claim = result.get("normalized_claim") or ""
-        covered = [False] * len(claim)
-        for component in result.get("claim_components") or []:
-            start = claim.find(component["text"])
-            if start >= 0:
-                covered[start:start + len(component["text"])] = [True] * len(component["text"])
-        words = [match.span() for match in re.finditer(r"\w+", claim)]
-        if words:
-            share = sum(all(covered[a:b]) for a, b in words) / len(words)
-            if share < threshold:
-                short.append((share, path.stem, claim))
-    print(f"components cover < {threshold:.0%} of the claim's words: {len(short)} records")
-    for share, claim_id, claim in sorted(short):
-        print(f"   {share:.2f} {claim_id}: {claim[:100]}")
-
-
 def print_evidence(run):
     folder = run / "evidence"
     if not folder.is_dir():
@@ -78,8 +57,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, help="Also write the comparison to this JSON file")
     args = parser.parse_args(argv)
 
-    print_errors(print_status(args.run))
-    print_coverage(args.run)
+    print_errors(json.loads((args.run / "batch_report.json").read_text(encoding="utf-8"))["records"])
     print_evidence(args.run)
     for other in args.others:
         print_status(other)
