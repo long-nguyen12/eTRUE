@@ -6,7 +6,7 @@ from utils.files import now, read_json, write_json
 
 from .dataset import list_test_ids, load_record
 from .pipeline import verify_claim
-from .runtime import CONTEXT_TOKENS, QwenRuntime, model_dtype
+from .runtime import CONTEXT_TOKENS, QwenRuntime
 
 FINISHED_STATUSES = {"ok", "partial"}
 
@@ -86,12 +86,11 @@ def run_true_test(
     items = list_test_ids(dataset_root, limit, ids_file)
     started = time.perf_counter()
     runtime = QwenRuntime(Path(model_cache), model)
-    print("Model:", runtime.model_name, "(llama-server " + runtime.url + ")" if runtime.url else "")
+    print("Model:", runtime.model_name, "(llama-server " + runtime.url + ")")
     report = {
         "dataset": str(dataset_root),
         "model": runtime.model_name,
         "context_tokens": CONTEXT_TOKENS,
-        "dtype": str(model_dtype()).removeprefix("torch."),
         "evidence_dir": str(evidence_dir) if evidence_dir else None,
         "ablated_pillars": ablate,
         "ids_file": str(ids_file) if ids_file else None,

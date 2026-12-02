@@ -1,15 +1,13 @@
 from __future__ import annotations
 
 import copy
-import gc
 import json
 import re
 from pathlib import Path
 
-import torch
-from transformers import AutoModelForMultimodalLM, AutoTokenizer
-from stages import MODELS
+from transformers import AutoTokenizer
 from stages.vision import VISION_PROMPT, evenly_spaced, normalize_vision_analysis
+from utils.errors import StopRun
 from utils.llm_server import chat, check_server, complete, served_model_id, server_has_vision, server_url
 
 from .output_schemas import VisionOutput, parse_json_object, validate_output
@@ -64,10 +62,6 @@ def _parse_output(decoded, count, max_new_tokens):
         ) from None
 
 
-def model_dtype():
-    return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-
-
 def _evidence_ids(items):
     return [item["id"] for item in items if isinstance(item, dict) and item.get("id")]
 
@@ -75,55 +69,27 @@ def _evidence_ids(items):
 class QwenRuntime:
     def __init__(self, model_cache: Path, model_id: str | None = None):
         self.model_cache = Path(model_cache)
-        # With ETRUE_LLM_URL set, llama-server generates and only the tokenizer is loaded here.
+        # llama-server generates every output; only the tokenizer is loaded here.
         self.url = server_url()
-        # One multimodal model serves text and vision (e.g. Qwen/Qwen3.5-4B or -9B). Without
-        # --model, a llama-server run uses the served model's tokenizer and chat template.
-        self.model_name = model_id or (served_model_id(self.url) if self.url else MODELS["text"])
-        self.model = self.tokenizer = self.processor = None
-        self.model_id = None
+        if not self.url:
+            raise StopRun("Set ETRUE_LLM_URL to the llama-server URL; the pipeline runs no model locally")
+        # One multimodal model serves text and vision. Without --model, the served model's
+        # Hugging Face ID gives the tokenizer and chat template.
+        self.model_name = model_id or served_model_id(self.url)
+        self.tokenizer = None
         self.last_evidence_ids = []
-        self.device = "cuda:0"
         self.server_model = None
         self.vision = True
 
-    def _load_model(self, model_id):
-        if self.url or (self.model is not None and self.model_id == model_id):
-            return
-        self.unload()
-        try:
-            self.model = AutoModelForMultimodalLM.from_pretrained(
-                model_id,
-                cache_dir=str(self.model_cache),
-                dtype=model_dtype(),
-                device_map={"": self.device},
-            )
-            self.model.eval()
-            self.model_id = model_id
-        except Exception:
-            self.unload()
-            raise
-
     def load_text(self):
-        self._load_model(self.model_name)
         if self.tokenizer is not None:
             return
-        try:
-            self.tokenizer = AutoTokenizer.from_pretrained(
-                self.model_name, cache_dir=str(self.model_cache)
-            )
-        except Exception:
-            self.unload()
-            raise
-        if self.url:
-            self.server_model = check_server(self.url, self.tokenizer, CONTEXT_TOKENS)
-            self.vision = server_has_vision(self.url)
+        self.tokenizer = AutoTokenizer.from_pretrained(self.model_name, cache_dir=str(self.model_cache))
+        self.server_model = check_server(self.url, self.tokenizer, CONTEXT_TOKENS)
+        self.vision = server_has_vision(self.url)
 
     def unload(self):
-        self.model = self.tokenizer = self.processor = None
-        self.model_id = None
-        gc.collect()
-        torch.cuda.empty_cache()
+        self.tokenizer = None
 
     def _fit_prompt(self, instructions, data, max_new_tokens):
         selected = copy.deepcopy(data)
@@ -165,34 +131,13 @@ class QwenRuntime:
         self.last_evidence_ids = _evidence_ids(selected.get("evidence", []))
         return inputs
 
-    def _generate(self, inputs, decoder, max_new_tokens):
-        inputs = inputs.to(self.device)
-        tokenizer = decoder.tokenizer if hasattr(decoder, "tokenizer") else decoder
-        eos_id = tokenizer.eos_token_id
-        pad_id = getattr(tokenizer, "pad_token_id", None)
-        with torch.inference_mode():
-            output = self.model.generate(
-                **inputs,
-                do_sample=False,
-                max_new_tokens=max_new_tokens,
-                eos_token_id=eos_id,
-                pad_token_id=pad_id if pad_id is not None else eos_id,
-                # Greedy ignores sampling flags; this one still applies, so pin it against generation_config.
-                repetition_penalty=1.0,
-            )
-        tokens = output[0][inputs["input_ids"].shape[-1] :]
-        decoded = decoder.decode(tokens, skip_special_tokens=True)
-        return _parse_output(decoded, len(tokens), max_new_tokens)
-
     def generate(self, instructions: str, data: dict, max_new_tokens=1024, output_model=None) -> dict:
         # output_model is the Pydantic model the caller validates against, or a JSON schema dict
-        # built for this request. llama-server constrains generation to it; transformers ignores it.
+        # built for this request; llama-server constrains generation to it.
         inputs = self._fit_prompt(instructions, data, max_new_tokens)
-        if self.url:
-            schema = output_model.model_json_schema() if isinstance(output_model, type) else output_model
-            output = complete(self.url, inputs["input_ids"][0].tolist(), max_new_tokens, schema)
-            return _parse_output(*output, max_new_tokens)
-        return self._generate(inputs, self.tokenizer, max_new_tokens)
+        schema = output_model.model_json_schema() if isinstance(output_model, type) else output_model
+        output = complete(self.url, inputs["input_ids"][0].tolist(), max_new_tokens, schema)
+        return _parse_output(*output, max_new_tokens)
 
     def analyze_frames(self, frames: list[Path]) -> dict:
         selected = evenly_spaced(list(frames), 4)
@@ -210,12 +155,9 @@ class QwenRuntime:
                 "frames": [str(frame) for frame in selected],
             }
         images = []
-        inputs = None
         try:
             from PIL import Image
-            from transformers import AutoProcessor
 
-            self._load_model(self.model_name)
             for frame in selected:
                 with Image.open(frame) as image:
                     images.append(image.convert("RGB").copy())
@@ -229,24 +171,7 @@ class QwenRuntime:
                 },
                 {"role": "user", "content": content},
             ]
-            if self.url:
-                raw = _parse_output(*chat(self.url, messages, 1024), 1024)
-            else:
-                if self.processor is None:
-                    self.processor = AutoProcessor.from_pretrained(
-                        self.model_name,
-                        cache_dir=str(self.model_cache),
-                        max_pixels=1280 * 28 * 28,
-                    )
-                inputs = self.processor.apply_chat_template(
-                    messages,
-                    tokenize=True,
-                    add_generation_prompt=True,
-                    enable_thinking=False,
-                    return_dict=True,
-                    return_tensors="pt",
-                )
-                raw = self._generate(inputs, self.processor, 1024)
+            raw = _parse_output(*chat(self.url, messages, 1024), 1024)
             analysis = validate_output(VisionOutput, normalize_vision_analysis(raw))
             return {
                 **analysis,
@@ -255,6 +180,5 @@ class QwenRuntime:
                 "model": self.model_name,
             }
         finally:
-            inputs = None
             for image in images:
                 image.close()
