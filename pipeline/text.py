@@ -22,7 +22,6 @@ def plain_explanation(value: str) -> str:
             tag.insert_after("\n")
         text = soup.get_text()
 
-    # Preserve sentence punctuation after URLs while removing the URLs themselves.
     text = re.sub(
         r"\b(?:https?://|www\.)[^\s<>\[\]]+",
         lambda match: match.group(0)[len(match.group(0).rstrip(".,;:!?)]}")) :],

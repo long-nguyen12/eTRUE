@@ -21,21 +21,16 @@ LABEL_COMPOSITION = {
     "FALSE": ["False", "Miscaptioned", "Mixture", "Fake", "Mostly False"],
 }
 PILLARS = ("provenance", "source", "date", "location", "motivation")
-# The claim dimension that makes a pillar applicable; provenance always applies.
 PILLAR_DIMENSIONS = {"source": "attribution", "date": "time", "location": "location", "motivation": "context"}
 SIDES = ("supporting_citations", "refuting_citations")
 UNGROUNDED = "Insufficient independently grounded evidence."
 CONFLICT = "Supporting and refuting evidence remain in conflict."
-# Decisive evidence first, so it survives when the prompt budget drops trailing items.
 EVIDENCE_ORDER = {
     "retrieved_page": 0, "platform_metadata": 1, "geocoder_result": 1, "archive_record": 2, "keyframe_analysis": 3,
 }
-# Pillars that may also cite the Wayback record of the video's own URL: it shows the video was
-# online by that date, so an earlier snapshot refutes a later claimed time.
 ARCHIVE_PILLARS = ("provenance", "date")
 
 ASSESSMENTS = ("core", *PILLARS)
-# What each assessment agent checks in a claim component.
 AGENT_TASKS = {
     "core": "the asserted event, subject, action and their qualifiers in component.text. When, where and by whom the footage was made, its origin and its original framing are other agents' aspects.",
     "provenance": "the documented origin, earlier publication or reuse of this footage. Set provenance_required=true only when the claim asserts creation, authenticity, original source, publication history or reuse.",
@@ -44,7 +39,6 @@ AGENT_TASKS = {
     "location": "where this footage was recorded, at the claimed specificity, compared with component.location, or, when that is null, with any place component.text implies. A report of a similar event does not place this footage. geocoder_result items place the claimed place and the places named in the video or retrieved pages on the map (city, state, country) and give their relation to the claimed place: use them to compare places, never as proof of where this footage was recorded.",
     "motivation": "the documented original caption or framing of the video, compared with component.context, or, when that is null, with the framing of component.text. Never infer intent.",
 }
-# What each agent's statuses and citations are about.
 ASPECTS = {
     "core": "the asserted event",
     "provenance": "the origin of this footage",
@@ -124,7 +118,6 @@ def empty_assessment(applicable=True):
 
 
 def _decisive_evidence(evidence, pillar, video_archives=()):
-    # Keyframe analysis is the vision model's own output, so it never decides a finding.
     allowed = {"retrieved_page", "platform_metadata"} if pillar == "source" else {"retrieved_page"}
     return [
         e for e in evidence
@@ -135,23 +128,16 @@ def _decisive_evidence(evidence, pillar, video_archives=()):
 
 
 def _post_key(url):
-    # The post a URL names, so that Wayback's youtube.com:80/watch?v=ID&gl=US matches the
-    # requested youtube.com/embed/ID.
     parts = urlsplit(str(url))
     parts = parts._replace(netloc=re.sub(r":(?:80|443)$", "", parts.netloc))
     return canonical_source(normalize_social_url(urlunsplit(parts), resolve_redirects=False))
 
 
 def _video_archive_ids(evidence, payload):
-    # Wayback records whose archived URL names the requested post itself. Archives of other
-    # pages, even on the same host (e.g. youtube.com/undefined, archived in 2007), say nothing
-    # about this video.
     post_url = (payload or {}).get("post_url")
     if not post_url:
         return []
     post = _post_key(post_url)
-    # Facebook's permalink.php and story.php name a post only by their query, which the
-    # normalizer drops: Wayback then dates the bare endpoint, not this post.
     parts = urlsplit(post)
     if parts.hostname == "www.facebook.com" and parts.path.endswith(".php") and not parts.query:
         return []
@@ -167,7 +153,6 @@ def _decisive_side(status):
 
 
 def _checked(raw, evidence, pillar, video_archives=()):
-    # The agent's finding stands only as far as its citations hold.
     usable = _decisive_evidence(evidence, pillar, video_archives)
     cited = {side: validate_citations(raw[side], usable, decisive=True) for side in SIDES}
     status, explanation = raw["status"], plain_explanation(raw["explanation"])[:1500]
@@ -175,14 +160,13 @@ def _checked(raw, evidence, pillar, video_archives=()):
         status, explanation = "unknown", CONFLICT
     elif status != "unknown" and not cited[_decisive_side(status)]:
         status, explanation = "unknown", UNGROUNDED
-    checked = {"status": status, "explanation": explanation, **cited, "agent": pillar + "_agent"}
+    checked = {"status": status, "explanation": explanation, **cited}
     if status != raw["status"]:
-        checked["prior_status"] = raw["status"]  # read by evaluate.py's diagnostics
+        checked["prior_status"] = raw["status"]
     return checked
 
 
 def _findings(result):
-    # Every agent's finding; only a pillar left out by --ablate is not_applicable.
     return {
         name: assessment
         for name, assessment in {"core": result["core_assessment"], **result["pillar_assessments"]}.items()
@@ -229,10 +213,8 @@ def _video_context(store, payload, media_analysis):
 
 
 def _run_agent(runtime, name, components, context, evidence, video_archives=()):
-    # One call assesses this agent's aspect of every claim component.
     ids = [c["id"] for c in components]
     provenance = name == "provenance"
-    # Same key order as agent_request_schema: quotes, then explanation, then status.
     placeholder = {
         "supporting_citations": [],
         "refuting_citations": [],
@@ -245,15 +227,10 @@ def _run_agent(runtime, name, components, context, evidence, video_archives=()):
         "claim_components": deepcopy(components),
         "video_context": deepcopy(context),
         "evidence": deepcopy(evidence),
-        # Only these agents get the key, so the other agents' prompts stay unchanged.
         **({"video_archive_ids": list(video_archives)} if name in ARCHIVE_PILLARS else {}),
         "response_template": {"assessments": [{"component_id": i, **placeholder} for i in ids]},
     }
-    # With constrained decoding the agent can only cite evidence that may decide its assessment.
     citable = [e["id"] for e in _decisive_evidence(evidence, name, video_archives)]
-    # 4096 for every claim: with Gemma 26B, assessments with many quotes overflowed 2048 tokens
-    # (5 of 433 test records on dev). The prompt keeps 28672 tokens; the largest evidence of
-    # that run took about 23k.
     raw = runtime.generate(
         agent_prompt(name), data,
         max_new_tokens=4096,
@@ -282,7 +259,6 @@ def _decide(runtime, components, results, context, evidence):
         ],
         "video_context": deepcopy(context),
         "evidence": deepcopy(evidence),
-        # The model writes keys in this order, so the overall label follows the component labels.
         "response_template": {
             "component_verdicts": [
                 {
@@ -309,11 +285,8 @@ def _decide(runtime, components, results, context, evidence):
 
 
 def judge_claim(components, store, runtime, payload=None, media_analysis=None, ablate=()):
-    # core_agent and every pillar agent not left out by --ablate assess every component, one call
-    # each; code keeps only their grounded findings, and verdict_agent decides from all of them.
     context = _video_context(store, payload or {}, media_analysis)
     evidence = sorted(store.items, key=lambda e: EVIDENCE_ORDER.get(e["type"], 4))
-    # Geocoder results are location_agent's context only.
     general = [e for e in evidence if e["type"] != "geocoder_result"]
     video_archives = _video_archive_ids(store.items, payload)
     checked = {component["id"]: {} for component in components}
@@ -324,7 +297,6 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
         found = _run_agent(
             runtime, name, components, context, evidence if name == "location" else general, video_archives
         )
-        # Citations hold only against the evidence that fitted this agent's prompt.
         shown = [e for e in store.items if e["id"] in runtime.last_evidence_ids]
         for component in components:
             raw = found[component["id"]]
@@ -332,7 +304,6 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
                 provenance_required[component["id"]] = raw["provenance_required"]
             checked[component["id"]][name] = {
                 **_checked(raw, shown, name, video_archives),
-                # Whether the claim makes this assertion; provenance_required says so for provenance.
                 "asserted_by_claim": raw["provenance_required"] if name == "provenance" else (
                     name == "core" or bool(component.get(PILLAR_DIMENSIONS[name]))
                 ),
@@ -343,7 +314,7 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
             "component_id": component_id,
             "core_assessment": checked[component_id]["core"],
             "pillar_assessments": {
-                pillar: checked[component_id].get(pillar) or {**empty_assessment(False), "agent": pillar + "_agent"}
+                pillar: checked[component_id].get(pillar) or empty_assessment(False)
                 for pillar in PILLARS
             },
             "provenance_required": provenance_required[component_id],
@@ -354,7 +325,6 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
     for result in results:
         decision = decisions[result["component_id"]]
         result.update(
-            # No gate: the agent's label is final, as in 3MFact.
             verdict=decision["verdict"],
             confidence=decision["confidence"],
             explanation=plain_explanation(decision["explanation"]),

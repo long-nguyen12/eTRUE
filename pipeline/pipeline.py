@@ -59,7 +59,6 @@ def validate_payload(payload, base_dir=None):
 
 
 def _claim_passage(text, claim):
-    # The claim's own passage that text copies; quote marks and invisible characters may differ.
     if text in claim:
         return text
     kept = [index for index, char in enumerate(claim) if char not in LOOSE_CHARS]
@@ -69,7 +68,6 @@ def _claim_passage(text, claim):
     if found < 0:
         return None
     start, end = kept[found], kept[found + len(needle) - 1] + 1
-    # Keep the quote marks that touch the passage, e.g. both ends of a fully quoted claim.
     while start > 0 and claim[start - 1] in LOOSE_CHARS:
         start -= 1
     while end < len(claim) and claim[end] in LOOSE_CHARS:
@@ -94,9 +92,7 @@ def _normalize_claim(runtime, claim, errors):
             value = component[dimension]
             if value is not None:
                 value = " ".join(value.split())
-                # Letter case may differ, e.g. subject "the FBI" from a claim starting "The FBI".
                 if value.casefold() not in folded:
-                    # A paraphrased dimension is dropped; the component itself is still checked.
                     errors.append({
                         "stage": "normalize",
                         "component_id": row["id"],
@@ -150,7 +146,7 @@ def verify_claim(
         "normalized_claim": None,
         "claim_components": [],
         "component_results": [],
-        "verdict": "FALSE",  # an error result still gets a binary label
+        "verdict": "FALSE",
         "confidence": None,
         "explanation": "",
         "citations": [],
@@ -248,8 +244,6 @@ def verify_claim(
             stage = "retrieval"
             collect_evidence(payload, components, media, store, errors, work_dir)
             if save_evidence is not None:
-                # Everything the pillar and verdict agents consume, so another model or
-                # budget can later judge exactly the same evidence.
                 write_json(
                     save_evidence,
                     {
@@ -275,8 +269,6 @@ def verify_claim(
         )
         result["status"] = "partial" if errors else "ok"
     except (ImportError, StopRun):
-        # A missing library or an exhausted API key stops the batch instead of failing
-        # every record; --resume reruns the records left without a result.
         raise
     except Exception as error:
         errors.append({"stage": stage, "message": str(error)[:500]})

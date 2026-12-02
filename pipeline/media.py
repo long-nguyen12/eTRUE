@@ -46,7 +46,6 @@ def _sample_frames(video_path, work_dir):
         duration = next((stream.get("duration") for stream in details.get("streams", [])
                          if stream.get("duration")), None)
     duration = float(duration)
-    # Midpoints avoid seeking beyond the last frame on short videos.
     timestamps = [duration * (index + 0.5) / 4 for index in range(4)]
     frames, errors, extracted_timestamps = [], [], []
     for index, timestamp in enumerate(timestamps, 1):

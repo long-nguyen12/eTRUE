@@ -39,17 +39,14 @@ def _verify_record(record, dataset_root, output_dir, model_cache, runtime, evide
     try:
         payload = load_record(dataset_root, record)
     except Exception as error:
-        # An unreadable record gets its own error result; never reuse another record's.
         return input_error_result(error)
     snapshot = None
     if evidence_dir is not None:
         try:
             snapshot = read_json(evidence_dir / (record + ".json"))
         except (OSError, ValueError) as error:
-            # Never fall back to fresh retrieval: compared runs must judge identical evidence.
             return input_error_result(error, "evidence")
         if "component_results" in snapshot:
-            # Old pillar snapshots also hold the geocoder results and pillar errors of their run.
             return input_error_result("Use an evidence/ folder with --reuse-evidence", "evidence")
     return verify_claim(
         payload,
@@ -82,7 +79,7 @@ def run_true_test(
         from dotenv import load_dotenv
 
         load_dotenv()
-        text_search()  # stop before loading the model when no search API key is configured
+        text_search()
     items = list_test_ids(dataset_root, limit, ids_file)
     started = time.perf_counter()
     runtime = QwenRuntime(Path(model_cache), model)
@@ -100,7 +97,7 @@ def run_true_test(
         "records": [],
     }
     try:
-        runtime.load_text()  # a model or CUDA setup error stops the batch here
+        runtime.load_text()
         report["llm_server"] = runtime.server_model
         for index, record in enumerate(items, 1):
             result_file = output_dir / "results" / (record + ".json")

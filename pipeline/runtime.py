@@ -12,9 +12,6 @@ from utils.llm_server import chat, check_server, complete, served_model_id, serv
 
 from .output_schemas import VisionOutput, parse_json_object, validate_output
 
-# Total prompt + generated tokens per call. Qwen3.5 accepts 262,144 positions; at 32k the
-# KV cache of its six full-attention layers stays under 0.5 GB, and pillar agents see most
-# retrieved pages instead of the first two (8,192 also overflowed three-component verdicts).
 CONTEXT_TOKENS = 32768
 
 
@@ -69,12 +66,9 @@ def _evidence_ids(items):
 class QwenRuntime:
     def __init__(self, model_cache: Path, model_id: str | None = None):
         self.model_cache = Path(model_cache)
-        # llama-server generates every output; only the tokenizer is loaded here.
         self.url = server_url()
         if not self.url:
             raise StopRun("Set ETRUE_LLM_URL to the llama-server URL; the pipeline runs no model locally")
-        # One multimodal model serves text and vision. Without --model, the served model's
-        # Hugging Face ID gives the tokenizer and chat template.
         self.model_name = model_id or served_model_id(self.url)
         self.tokenizer = None
         self.last_evidence_ids = []
@@ -132,8 +126,6 @@ class QwenRuntime:
         return inputs
 
     def generate(self, instructions: str, data: dict, max_new_tokens=1024, output_model=None) -> dict:
-        # output_model is the Pydantic model the caller validates against, or a JSON schema dict
-        # built for this request; llama-server constrains generation to it.
         inputs = self._fit_prompt(instructions, data, max_new_tokens)
         schema = output_model.model_json_schema() if isinstance(output_model, type) else output_model
         output = complete(self.url, inputs["input_ids"][0].tolist(), max_new_tokens, schema)
@@ -148,7 +140,6 @@ class QwenRuntime:
                 "frames": [],
             }
         if not self.vision:
-            # A text-only served model: keyframes are left out instead of failing every record.
             return {
                 **normalize_vision_analysis({}),
                 "status": "no_vision_model",

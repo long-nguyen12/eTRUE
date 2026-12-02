@@ -23,7 +23,6 @@ from utils.json_ld import _date_value, json_ld_nodes, public_http_url
 from utils.media_metadata import CORE_METADATA_FIELDS, extract_media
 from utils.ytdlp import cookie_file_from_env
 
-# Nominatim allows one request per second, so a claim gets at most this many place lookups.
 MAX_GEOCODED_PLACES = 6
 FACTCHECK_DOMAINS = {
     "snopes.com",
@@ -107,7 +106,6 @@ def is_factcheck_url(url):
 
 
 def _rates_claims(text):
-    # Rating language, or a named fact-checker's conclusion.
     return bool(
         RATING_MARKER.search(text)
         or FACTCHECK_ATTRIBUTION.search(text)
@@ -160,7 +158,6 @@ def _page_content(soup, title, description):
 
     context = max(candidates, key=score)
     body = context.get_text(" ", strip=True)
-    # Short unrelated cards are not evidence for the requested page.
     if (
         targets and len(body) < 300 and context.find(["h1", "h2"])
         and not targets & words(body)
@@ -218,7 +215,6 @@ def _error(errors, stage, error):
 
 
 def _download_html(session, url):
-    # The page and its final URL; None for a redirect to a screened URL, non-HTML or over 5 MB.
     response = session.get(url, timeout=20, allow_redirects=True, stream=True)
     try:
         response.raise_for_status()
@@ -232,7 +228,6 @@ def _download_html(session, url):
         content = bytearray()
         for chunk in response.iter_content(chunk_size=65536):
             content.extend(chunk)
-            # YouTube watch pages are about 1.3 MB; an incomplete page cannot be screened.
             if len(content) >= 5000000:
                 return None
         html = bytes(content).decode(getattr(response, "encoding", None) or "utf-8", errors="replace")
@@ -242,7 +237,6 @@ def _download_html(session, url):
 
 
 def _json_ld(soup):
-    # Structured-data nodes; None when any is ClaimReview markup, even malformed.
     nodes = []
     for script in soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.I)}):
         try:
@@ -299,7 +293,6 @@ def inspect_page(session, url, *, require_body=True):
             author = _clean(node_author)
         elif not author and isinstance(node_author, dict):
             author = _clean(node_author.get("name")) or None
-    # Site menus and footers often link a "Fact Check" section; that does not make the page one.
     headers = " ".join(
         tag.get_text(" ", strip=True) for tag in soup.find_all(["h1", "h2"]) if not tag.find_parent(["nav", "footer"])
     )
@@ -315,7 +308,6 @@ def inspect_page(session, url, *, require_body=True):
         return None
     for tag in soup.find_all(["script", "style", "noscript", "nav", "footer", "header", "form"]):
         tag.decompose()
-    # News pages often mention "fact check" in passing; in the body only rating language counts.
     if _rates_claims(soup.get_text(" ", strip=True)):
         return None
     body_text = _page_content(soup, title, description)
@@ -337,7 +329,6 @@ def inspect_page(session, url, *, require_body=True):
 
 
 def _platform_metadata(post_url, session, errors):
-    # yt-dlp metadata of the requested post (HTML when yt-dlp has none), screened like a page.
     try:
         extraction = extract_media(post_url, session, cookie_file=cookie_file_from_env())
     except ImportError:
@@ -351,7 +342,6 @@ def _platform_metadata(post_url, session, errors):
     raw = extraction.get("metadata") or {}
     metadata = {
         field: raw[field] for field in CORE_METADATA_FIELDS
-        # A name guessed from the URL is not platform metadata.
         if raw.get(field) and sources.get(field) != "url_pattern"
     }
     if (
@@ -368,7 +358,6 @@ def _platform_metadata(post_url, session, errors):
 def build_queries(payload, components, media):
     values = [
         item.get("text")
-        # strip(): two empty fields join to " ", which would hide the claim fallback below.
         or " ".join(str(item.get(field) or "") for field in ("subject", "action")).strip()
         for item in components[:2]
     ]
@@ -386,11 +375,9 @@ def build_queries(payload, components, media):
         text = " ".join(_clean(value).replace('"', "").split()[:30])
         if text and text.casefold() not in {query.casefold() for query in queries}:
             queries.append(text)
-        # MAX_QUERIES in total: the text queries plus one platform query below.
         if len(queries) == MAX_QUERIES - 1:
             break
     basis = queries[0] if queries else _clean(payload["claim"], 300)
-    # One query covers YouTube and the social platforms, so the original post can still be found.
     return queries + [
         basis + " (site:youtube.com OR site:x.com OR site:facebook.com OR site:tiktok.com)",
     ]
@@ -433,8 +420,6 @@ def collect_evidence(payload, components, media, store, errors, work_dir):
         pages[key] = page
         source = page["source"]
         if page["body"]:
-            # Wayback allows ~20 calls/minute: a page with its own publication date needs no
-            # archive date. The post URL is always looked up (inserted below).
             if source not in archive_urls and not page.get("published_at"):
                 archive_urls.append(source)
             observation = page["body"]
@@ -469,7 +454,6 @@ def collect_evidence(payload, components, media, store, errors, work_dir):
             if found:
                 metadata, field_sources, thumbnail_url = found
                 if thumbnail_url and _allowed_url(thumbnail_url):
-                    # Downloaded now because Instagram, TikTok and Facebook thumbnail URLs expire.
                     try:
                         thumbnail = save_thumbnail(thumbnail_url, session, Path(work_dir))
                     except ImportError:
@@ -488,7 +472,7 @@ def collect_evidence(payload, components, media, store, errors, work_dir):
                 )
 
         for query in build_queries(payload, components, media):
-            attempts["web"] = 0  # every text query gets its own page budget
+            attempts["web"] = 0
             try:
                 results = search(session, query)
             except (ImportError, StopRun):
@@ -513,15 +497,13 @@ def collect_evidence(payload, components, media, store, errors, work_dir):
                         "search_candidate",
                         page["source"],
                         observation,
-                        method=provider.split()[0].lower(),  # "serper"
+                        method=provider.split()[0].lower(),
                         verified=False,
                         query=query,
                         rank=item.get("rank"),
                         canonical_url=page["canonical_url"],
                     )
 
-        # The post thumbnail is the image that platforms and search engines index, so it goes
-        # first; keyframes fill the remaining places (three images in total).
         images = [thumbnail] if thumbnail else []
         images += select_keyframes([Path(frame) for frame in media.get("frames") or []], 3 - len(images))
         if vision_key and images:
@@ -595,14 +577,10 @@ def collect_evidence(payload, components, media, store, errors, work_dir):
 
 @lru_cache(maxsize=1)
 def _place_recognizer():
-    # The NER model of the enrichment location stage, loaded once per run.
     return load_recognizer()
 
 
 def _geocode_places(components, media, store, errors, session):
-    # Puts the places named in the claim, the video and the retrieved pages on the map, so that
-    # location_agent can compare them with the claimed place. Geocoding never shows where the
-    # footage was recorded, so these items are context, not citable evidence.
     analysis = media.get("analysis") or {}
     vision_places = [*(analysis.get("candidate_locations") or []), *(analysis.get("landmarks") or [])]
     sources = [
@@ -610,7 +588,6 @@ def _geocode_places(components, media, store, errors, session):
          "known": (), "support_group": "claim"}
         for c in components
     ] + [
-        # Places in on-screen text (e.g. "Gare du Nord") often appear only in the OCR output.
         {"category": "vision", "text": "\n".join(str(line) for line in analysis.get("ocr_text") or []),
          "source": "keyframe_analysis", "known": [str(place) for place in vision_places], "support_group": "vision"},
     ] + [
@@ -621,7 +598,7 @@ def _geocode_places(components, media, store, errors, session):
     candidates = extract_candidates(sources, _place_recognizer())
     claimed = [c for c in candidates if "claim" in c["sources"]]
     if not claimed:
-        return  # the claim names no place: there is nothing to compare with
+        return
     selected = (claimed + [c for c in candidates if "claim" not in c["sources"]])[:MAX_GEOCODED_PLACES]
     claimed_names = [c["name"] for c in claimed]
     rows = {}
@@ -646,8 +623,6 @@ def _geocode_places(components, media, store, errors, session):
             "longitude": row.get("lon"),
         }
         if "claim" not in candidate["sources"]:
-            # same, different country, different region or different city; "unknown" means no
-            # level differs, e.g. a city inside the claimed state.
             observation["relation_to_claimed_place"] = {
                 name: {"unknown": "no mismatch found"}.get(relation, relation)
                 for name in claimed_names

@@ -61,8 +61,6 @@ def load_record(dataset_root, claim_id):
     if frames:
         payload["keyframes"] = [str(path.resolve()) for path in frames]
     else:
-        # <split>_video/<ID>.mp4, then a video inside <split>_video/<ID>/; otherwise the
-        # post URL (below) is downloaded instead.
         video_dir = root.parent / (root.name + "_video")
         candidates = [video_dir / (claim_id + ".mp4")]
         if (video_dir / claim_id).is_dir():

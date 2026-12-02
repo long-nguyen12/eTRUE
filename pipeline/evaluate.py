@@ -15,12 +15,10 @@ RATING_LABELS = {
     rating: label for label, ratings in LABEL_COMPOSITION.items() for rating in ratings
 }
 COMPLETED_STATUSES = {"ok", "partial"}
-# The verdict agent's confidence is an integer from 50 to 100.
-CONFIDENCE_BINS = ((50, 59), (60, 69), (70, 79), (80, 89), (90, 100))
+CONFIDENCE_BINS = ((50, 60), (60, 70), (70, 80), (80, 90), (90, 100))
 
 
 def _label(verdict):
-    # Error results are FALSE; older runs gave them NEI, which is scored the same way.
     return verdict if verdict in GOLD_LABELS else "FALSE"
 
 
@@ -67,7 +65,6 @@ def gold_labels(dataset_root, claim_ids):
     for claim_id in claim_ids:
         record = _read(Path(dataset_root) / (claim_id + ".json"))
         rating = record.get("rating")
-        # Host of the fact-check article the record came from, for the leak check only.
         host = urlsplit(str(record.get("url") or "")).hostname or ""
         hosts[claim_id] = host.lower().removeprefix("www.")
         label = RATING_LABELS.get(rating)
@@ -116,25 +113,22 @@ def evaluate(results, gold, claim_ids):
 
 
 def confidence_scores(pairs):
-    # pairs: (confidence, whether the verdict is right) for each completed result that has one.
     total = len(pairs)
     right = [c for c, ok in pairs if ok]
     wrong = [c for c, ok in pairs if not ok]
     bins, ece = [], 0.0
     for low, high in CONFIDENCE_BINS:
-        group = [(c, ok) for c, ok in pairs if low <= c <= high]
+        group = [(c, ok) for c, ok in pairs if low <= c < high or c == high == 100]
         accuracy = sum(ok for _, ok in group) / len(group) if group else None
         mean = sum(c for c, _ in group) / len(group) if group else None
         if group:
-            # Expected calibration error: the gap between confidence and accuracy, weighted by bin size.
             ece += len(group) / total * abs(accuracy - mean / 100)
         bins.append({
-            "range": "%d-%d" % (low, high),
+            "range": "[%d, %d%s" % (low, high, "]" if high == 100 else ")"),
             "records": len(group),
             "mean_confidence": round(mean, 2) if group else None,
             "accuracy": round(accuracy, 4) if group else None,
         })
-    # The chance that a right verdict has a higher confidence than a wrong one; ties count half.
     auroc = (
         sum((r > w) + (r == w) / 2 for r in right for w in wrong) / (len(right) * len(wrong))
         if right and wrong else None
@@ -174,7 +168,7 @@ def diagnose(results, gold, claim_ids, hosts):
         label, final = gold[claim_id][1], result.get("verdict")
         page_count = sum(e.get("type") == "retrieved_page" for e in evidence)
         pages.append(page_count)
-        if result.get("confidence") is not None:  # runs before the confidence field have none
+        if result.get("confidence") is not None:
             confidences.append((result["confidence"], final == label))
         for component in result.get("component_results") or []:
             assessments = {"core": component["core_assessment"], **component["pillar_assessments"]}
@@ -212,7 +206,7 @@ def _print_diagnostics(info, evaluation, diagnostics):
             confidence["auroc"], confidence["ece"],
         ))
         for row in confidence["bins"]:
-            print("    %-6s %4d records, mean %s, accuracy %s" % (
+            print("    %-9s %4d records, mean %s, accuracy %s" % (
                 row["range"], row["records"], row["mean_confidence"], row["accuracy"],
             ))
     print("  records with errors by stage: %s" % (diagnostics["error_stages"] or "none"))
@@ -233,13 +227,11 @@ def paired_changes(reference, results, gold, claim_ids, ablated):
         label = gold[claim_id][1]
         fixed += after == label
         broken += before == label
-        # What the excluded pillars had found in the reference run, once per record.
         pillar_statuses.update({
             pillar + ": " + component["pillar_assessments"][pillar]["status"]
             for component in reference[claim_id].get("component_results") or []
             for pillar in ablated
         })
-    # Exact two-sided McNemar test on the records only one of the two runs got right.
     discordant = fixed + broken
     tail = sum(comb(discordant, k) for k in range(min(fixed, broken) + 1)) / 2 ** discordant
     return {
@@ -305,7 +297,6 @@ def _print_table(title, rows):
             [confusion["TRUE"][label] for label in GOLD_LABELS],
             [confusion["FALSE"][label] for label in GOLD_LABELS],
         ))
-        # The TRUE paper's protocol: completed records only, TRUE as the positive class.
         completed, true = evaluation["completed"], evaluation["completed"]["per_class"]["TRUE"]
         print("  %s paper metrics on %d completed records: Acc %s, Recall %s, Prec %s, F1 %s" % (
             info["run"][-40:], completed["records"], completed["accuracy"],
@@ -346,7 +337,6 @@ def main(argv=None):
 
     comparison = None
     if len(runs) > 1:
-        # Compare runs only on records that every run has scored.
         common = [c for c in labelled if all(c in results for _, results, _ in runs)]
         comparison = {
             "common_records": len(common),
@@ -356,7 +346,6 @@ def main(argv=None):
             "Runs compared on the %d records all of them scored" % len(common),
             [(row, row) for row in comparison["runs"]],
         )
-        # The first run is the reference, e.g. the full pipeline in a pillar ablation.
         for row, (_, results, _) in zip(comparison["runs"][1:], runs[1:]):
             row["against_first"] = paired_changes(
                 runs[0][1], results, gold, common, row["ablated_pillars"]
