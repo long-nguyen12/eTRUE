@@ -17,7 +17,7 @@
 | `provenance_status` | Rule-based aggregator over visual-search, transcript-search, and archive results | Input: duplicate evidence and dates. Output: original, earlier version found, repost, edited excerpt, compilation, screen recording, or unknown. |
 | `earliest_known_url` | Reverse image search (RIS) | Input: thumbnail or sampled keyframes. Output: earliest matching page or platform URL. |
 | `earliest_known_date` | `Wayback Machine CDX API`, page-metadata scraper, platform-metadata scraper | Input: candidate duplicate URL. Output: first archived date, publication date, or upload date. |
-| `near_duplicate_matches` | `CLIPChunk` keyframes, CLIP similarity | Input: sampled frames or video thumbnails. Output: matching frames, duplicate URLs, and similarity scores. |
+| `near_duplicate_matches` | Reverse image search (full or partial image match) and exact transcript/caption phrase search | Input: thumbnail, sampled keyframes and quoted phrases. Output: matching web pages with match type and date. Copies among the TRUE records themselves (CLIP) are not used. |
 | `previous_context_summary` | `Trafilatura`, `BeautifulSoup`, LLM summarizer | Input: earliest matching pages and captions. Output: concise summary of the original context. |
 | `provenance_mismatch` | NLI model | Input: claimed context and previous context summary. Output: Boolean mismatch label with rationale. |
 

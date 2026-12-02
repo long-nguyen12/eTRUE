@@ -20,7 +20,7 @@ QWEN_STAGES = {"vision", "text", "factcheck"}
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "stage", choices=PIPELINE_STAGES + ("all",), help="all runs every stage except factcheck"
+        "stage", choices=PIPELINE_STAGES + ("all",), help="all runs every stage except match and factcheck"
     )
     parser.add_argument("--source", type=Path, default=Path("data/TRUE_Dataset"))
     parser.add_argument("--output", type=Path, default=Path("data/eTRUE"))

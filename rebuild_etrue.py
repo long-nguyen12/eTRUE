@@ -70,8 +70,8 @@ def preflight():
         if torch.cuda.is_available():
             print("GPU:", torch.cuda.get_device_name(0), "| bf16:", torch.cuda.is_bf16_supported())
         elif llm_url:
-            # llama-server runs vision and text; CLIP (match) and NER (location) also run on the CPU.
-            print("WARNING: CUDA is not available; match and location run on the CPU")
+            # llama-server runs vision and text; NER (location) also runs on the CPU.
+            print("WARNING: CUDA is not available; location runs on the CPU")
         else:
             problems.append("CUDA is not available")
     except ImportError:

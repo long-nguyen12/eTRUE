@@ -51,3 +51,6 @@ docs/
 
 *.md
 *.zip
+*.drawio
+*.bkp
+*.pdf
