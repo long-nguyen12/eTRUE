@@ -205,7 +205,6 @@ def _error(errors, stage, error):
     message = _clean(error, 500)
     for name in (
         "SERPER_API_KEY",
-        "BRAVE_SEARCH_API_KEY",
         "GOOGLE_CLOUD_VISION_API_KEY",
         "YTDLP_COOKIE_FILE",
     ):
@@ -514,7 +513,7 @@ def collect_evidence(payload, components, media, store, errors, work_dir):
                         "search_candidate",
                         page["source"],
                         observation,
-                        method=provider.split()[0].lower(),  # "serper" or "brave"
+                        method=provider.split()[0].lower(),  # "serper"
                         verified=False,
                         query=query,
                         rank=item.get("rank"),

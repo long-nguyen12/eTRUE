@@ -156,7 +156,7 @@ def add_search_evidence(extra, result):
             "provenance_search_candidate",
             item["url"],
             trim(observation, 700),
-            provider=result.get("search_provider") or "Brave Search",
+            provider=result.get("search_provider"),
             query=item.get("query"),
             query_type=item.get("query_type"),
             rank=item.get("rank"),

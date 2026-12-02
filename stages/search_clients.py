@@ -13,7 +13,6 @@ from utils.records import evenly_spaced
 # Text-search queries per claim, for every stage and pipeline that searches.
 MAX_QUERIES = 3
 
-BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
 SERPER_URL = "https://google.serper.dev/search"
 GOOGLE_VISION_URL = "https://vision.googleapis.com/v1/images:annotate"
 
@@ -37,39 +36,6 @@ def check_api_key(provider, variable, response):
             f"Its credits are used up or it is invalid: put a new key in {variable} (.env) "
             "and continue with --resume."
         )
-
-
-def brave_results(session, api_key, query):
-    return cached("brave", query, lambda: _brave_results(session, api_key, query))
-
-
-def _brave_results(session, api_key, query):
-    response = request(
-        session,
-        "GET",
-        BRAVE_URL,
-        provider="brave",
-        headers={"Accept": "application/json", "X-Subscription-Token": api_key},
-        params={"q": query, "count": 5},
-        timeout=20,
-    )
-    check_api_key("Brave Search", "BRAVE_SEARCH_API_KEY", response)
-    response.raise_for_status()
-    results = []
-    for rank, item in enumerate(
-        (response.json().get("web") or {}).get("results") or [], 1
-    ):
-        if item.get("url"):
-            results.append(
-                {
-                    "url": item["url"],
-                    "title": trim(item.get("title"), 300),
-                    "description": trim(item.get("description"), 500),
-                    "rank": rank,
-                    "query": query,
-                }
-            )
-    return results
 
 
 def serper_results(session, api_key, query):
@@ -107,10 +73,7 @@ def text_search():
     serper_key = os.environ.get("SERPER_API_KEY")
     if serper_key:
         return "Serper", lambda session, query: serper_results(session, serper_key, query)
-    brave_key = os.environ.get("BRAVE_SEARCH_API_KEY")
-    if brave_key:
-        return "Brave Search", lambda session, query: brave_results(session, brave_key, query)
-    raise RuntimeError("No text-search API key: set SERPER_API_KEY (or BRAVE_SEARCH_API_KEY)")
+    raise RuntimeError("No text-search API key: set SERPER_API_KEY")
 
 
 def select_keyframes(frames, maximum=3):
