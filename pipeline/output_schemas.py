@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, StringC
 NonemptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 # Two mandatory labels, as in the TRUE paper's 3MFact Reasoner.
 VerdictLabel = Literal["TRUE", "FALSE"]
+# How likely the chosen label is right, in percent; below 50 the other label would be the verdict.
+Confidence = Annotated[int, Field(ge=50, le=100)]
 
 
 class OutputModel(BaseModel):
@@ -72,10 +74,12 @@ class ComponentVerdict(OutputModel):
     component_id: NonemptyString
     explanation: str
     verdict: VerdictLabel
+    confidence: Confidence
 
 
 class VerdictOutput(OutputModel):
     verdict: VerdictLabel
+    confidence: Confidence
     explanation: str
     open_questions: list[str]
     component_verdicts: Annotated[list[ComponentVerdict], Field(min_length=1)]
@@ -129,6 +133,7 @@ def verdict_request_schema(component_ids: list[str]) -> dict:
             "component_id": {"const": component_id},
             "explanation": component["explanation"],
             "verdict": component["verdict"],
+            "confidence": component["confidence"],
         })
         for component_id in component_ids
     ]
@@ -136,6 +141,7 @@ def verdict_request_schema(component_ids: list[str]) -> dict:
         "component_verdicts": _per_component(entries),
         "explanation": top["explanation"],
         "verdict": top["verdict"],
+        "confidence": top["confidence"],
         "open_questions": top["open_questions"],
     })
 

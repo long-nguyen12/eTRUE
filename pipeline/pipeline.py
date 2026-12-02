@@ -166,7 +166,8 @@ def verify_claim(
         "normalized_claim": None,
         "claim_components": [],
         "component_results": [],
-        "verdict": "NEI",
+        "verdict": "FALSE",  # an error result still gets a binary label
+        "confidence": None,
         "proposed_verdict": None,
         "explanation": "",
         "open_questions": [],

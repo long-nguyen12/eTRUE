@@ -11,17 +11,17 @@ from .assessment import LABEL_COMPOSITION
 from .dataset import list_test_ids
 
 GOLD_LABELS = ("TRUE", "FALSE")
-PREDICTED_LABELS = ("TRUE", "FALSE", "NEI")
 RATING_LABELS = {
     rating: label for label, ratings in LABEL_COMPOSITION.items() for rating in ratings
 }
 COMPLETED_STATUSES = {"ok", "partial"}
-# Fixed explanations written by assessment.judge_claim when a finding's citations do not hold;
-# any other explanation is the agent's own wording.
-RULE_REASONS = (
-    "Supporting and refuting evidence remain in conflict",
-    "Insufficient independently grounded evidence",
-)
+# The verdict agent's confidence is an integer from 50 to 100.
+CONFIDENCE_BINS = ((50, 59), (60, 69), (70, 79), (80, 89), (90, 100))
+
+
+def _label(verdict):
+    # Error results are FALSE; older runs gave them NEI, which is scored the same way.
+    return verdict if verdict in GOLD_LABELS else "FALSE"
 
 
 def _read(path):
@@ -33,12 +33,11 @@ def _ratio(part, whole):
 
 
 def score(rows):
-    confusion = {gold: dict.fromkeys(PREDICTED_LABELS, 0) for gold in GOLD_LABELS}
+    confusion = {gold: dict.fromkeys(GOLD_LABELS, 0) for gold in GOLD_LABELS}
     for gold, predicted in rows:
-        confusion[gold][predicted if predicted in PREDICTED_LABELS else "NEI"] += 1
+        confusion[gold][_label(predicted)] += 1
     total = len(rows)
     correct = sum(confusion[label][label] for label in GOLD_LABELS)
-    abstained = sum(confusion[gold]["NEI"] for gold in GOLD_LABELS)
     per_class, f1_scores = {}, []
     for label in GOLD_LABELS:
         hits = confusion[label][label]
@@ -58,8 +57,6 @@ def score(rows):
         "records": total,
         "accuracy": _ratio(correct, total),
         "macro_f1": round(sum(f1_scores) / len(f1_scores), 4) if total else None,
-        "nei_rate": _ratio(abstained, total),
-        "decided_accuracy": _ratio(correct, total - abstained),
         "per_class": per_class,
         "confusion": confusion,
     }
@@ -112,28 +109,50 @@ def evaluate(results, gold, claim_ids):
         "all": score(rows),
         "completed": score(completed),
         "by_rating": {
-            rating: {key: metrics[key] for key in ("records", "accuracy", "nei_rate")}
+            rating: {key: metrics[key] for key in ("records", "accuracy")}
             for rating, metrics in ((rating, score(pairs)) for rating, pairs in sorted(by_rating.items()))
         },
     }
 
 
-def _unknown_reason(assessment):
-    prior = assessment.get("prior_status", "unknown")
-    if prior != "unknown":
-        return "citations did not hold for " + prior
-    explanation = assessment.get("prior_explanation", assessment.get("explanation")) or ""
-    return next(
-        (reason for reason in RULE_REASONS if explanation.startswith(reason)),
-        "agent returned unknown",
+def confidence_scores(pairs):
+    # pairs: (confidence, whether the verdict is right) for each completed result that has one.
+    total = len(pairs)
+    right = [c for c, ok in pairs if ok]
+    wrong = [c for c, ok in pairs if not ok]
+    bins, ece = [], 0.0
+    for low, high in CONFIDENCE_BINS:
+        group = [(c, ok) for c, ok in pairs if low <= c <= high]
+        accuracy = sum(ok for _, ok in group) / len(group) if group else None
+        mean = sum(c for c, _ in group) / len(group) if group else None
+        if group:
+            # Expected calibration error: the gap between confidence and accuracy, weighted by bin size.
+            ece += len(group) / total * abs(accuracy - mean / 100)
+        bins.append({
+            "range": "%d-%d" % (low, high),
+            "records": len(group),
+            "mean_confidence": round(mean, 2) if group else None,
+            "accuracy": round(accuracy, 4) if group else None,
+        })
+    # The chance that a right verdict has a higher confidence than a wrong one; ties count half.
+    auroc = (
+        sum((r > w) + (r == w) / 2 for r in right for w in wrong) / (len(right) * len(wrong))
+        if right and wrong else None
     )
+    return {
+        "records": total,
+        "mean_right": round(sum(right) / len(right), 2) if right else None,
+        "mean_wrong": round(sum(wrong) / len(wrong), 2) if wrong else None,
+        "auroc": round(auroc, 4) if auroc is not None else None,
+        "ece": round(ece, 4) if total else None,
+        "bins": bins,
+    }
 
 
 def diagnose(results, gold, claim_ids, hosts):
     proposed, gate, gate_correct = [], Counter(), Counter()
-    statuses, reviews = defaultdict(Counter), Counter()
-    nei_reasons, error_stages = Counter(), Counter()
-    pages, nei, nei_without_pages = [], 0, 0
+    statuses, reviews, error_stages = defaultdict(Counter), Counter(), Counter()
+    pages, confidences = [], []
     leaks = {"url": [], "mention": []}
     for claim_id in claim_ids:
         result = results.get(claim_id)
@@ -156,13 +175,14 @@ def diagnose(results, gold, claim_ids, hosts):
         label, final = gold[claim_id][1], result.get("verdict")
         page_count = sum(e.get("type") == "retrieved_page" for e in evidence)
         pages.append(page_count)
+        if result.get("confidence") is not None:  # runs before the confidence field have none
+            confidences.append((result["confidence"], final == label))
         if result.get("proposed_verdict"):
             proposed.append((label, result["proposed_verdict"]))
             if result["proposed_verdict"] != final:
                 change = result["proposed_verdict"] + " -> " + str(final)
                 gate[change] += 1
                 gate_correct[change] += result["proposed_verdict"] == label
-        unknown = set()
         for component in result.get("component_results") or []:
             assessments = {"core": component["core_assessment"], **component["pillar_assessments"]}
             for pillar, assessment in assessments.items():
@@ -171,15 +191,6 @@ def diagnose(results, gold, claim_ids, hosts):
                 prior = assessment.get("prior_status", status)
                 if prior != status:
                     reviews[pillar + ": " + prior + " -> " + status] += 1
-                # An unknown provenance only blocks the verdict when the claim requires it.
-                if status == "unknown" and (
-                    pillar != "provenance" or component.get("provenance_required", True)
-                ):
-                    unknown.add(pillar + ": " + _unknown_reason(assessment))
-        if final == "NEI":
-            nei += 1
-            nei_without_pages += not page_count
-            nei_reasons.update(unknown)
     return {
         # The verdict agent's label before the grounding check, on completed results.
         "proposed": score(proposed),
@@ -189,15 +200,12 @@ def diagnose(results, gold, claim_ids, hosts):
         },
         "assessment_statuses": {pillar: dict(counts) for pillar, counts in statuses.items()},
         "review_changes": dict(reviews.most_common()),
-        "nei_records": nei,
-        # Records counted once per reason; one NEI record can have several.
-        "nei_unknown_reasons": dict(nei_reasons.most_common()),
         "error_stages": dict(error_stages.most_common()),
         "retrieved_pages": {
             "mean": round(sum(pages) / len(pages), 2) if pages else None,
             "records_without": sum(not count for count in pages),
-            "nei_records_without": nei_without_pages,
         },
+        "confidence": confidence_scores(confidences),
         "factcheck_leaks": leaks,
     }
 
@@ -206,20 +214,25 @@ def _print_diagnostics(info, evaluation, diagnostics):
     print("\nDiagnostics: " + info["run"][-60:])
     gated, proposed = evaluation["completed"], diagnostics["proposed"]
     for name, metrics in (("after gate", gated), ("before gate", proposed)):
-        print("  %-11s records=%s accuracy=%s macroF1=%s NEI=%s" % (
-            name, metrics["records"], metrics["accuracy"], metrics["macro_f1"], metrics["nei_rate"],
+        print("  %-11s records=%s accuracy=%s macroF1=%s" % (
+            name, metrics["records"], metrics["accuracy"], metrics["macro_f1"],
         ))
     for change, row in diagnostics["gate_changes"].items():
         print("  gate %s: %d records, %d had a correct proposal" % (
             change, row["records"], row["proposed_correct"],
         ))
-    print("  NEI records: %d; unknown assessments behind them:" % diagnostics["nei_records"])
-    for reason, count in list(diagnostics["nei_unknown_reasons"].items())[:10]:
-        print("    %4d  %s" % (count, reason))
     pages = diagnostics["retrieved_pages"]
-    print("  retrieved pages: mean %s, none in %d records (%d of them NEI)" % (
-        pages["mean"], pages["records_without"], pages["nei_records_without"],
-    ))
+    print("  retrieved pages: mean %s, none in %d records" % (pages["mean"], pages["records_without"]))
+    confidence = diagnostics["confidence"]
+    if confidence["records"]:
+        print("  confidence on %d records: mean %s right / %s wrong, AUROC %s, ECE %s" % (
+            confidence["records"], confidence["mean_right"], confidence["mean_wrong"],
+            confidence["auroc"], confidence["ece"],
+        ))
+        for row in confidence["bins"]:
+            print("    %-6s %4d records, mean %s, accuracy %s" % (
+                row["range"], row["records"], row["mean_confidence"], row["accuracy"],
+            ))
     print("  records with errors by stage: %s" % (diagnostics["error_stages"] or "none"))
     leaks = diagnostics["factcheck_leaks"]
     print("  fact-check source leaks: %d by URL, %d by mention" % (
@@ -231,10 +244,10 @@ def paired_changes(reference, results, gold, claim_ids, ablated):
     transitions, pillar_statuses = Counter(), Counter()
     fixed = broken = 0
     for claim_id in claim_ids:
-        before, after = reference[claim_id].get("verdict"), results[claim_id].get("verdict")
+        before, after = _label(reference[claim_id].get("verdict")), _label(results[claim_id].get("verdict"))
         if before == after:
             continue
-        transitions[str(before) + " -> " + str(after)] += 1
+        transitions[before + " -> " + after] += 1
         label = gold[claim_id][1]
         fixed += after == label
         broken += before == label
@@ -292,24 +305,23 @@ def run_info(run_dir, results):
 
 def _print_table(title, rows):
     print("\n" + title)
-    header = "%-40s %-22s %7s %8s %8s %7s %9s %6s" % (
-        "run", "model", "scored", "accuracy", "macroF1", "NEI", "decided", "errors"
+    header = "%-40s %-22s %7s %8s %8s %6s" % (
+        "run", "model", "scored", "accuracy", "macroF1", "errors"
     )
     print(header)
     print("-" * len(header))
     for info, evaluation in rows:
         metrics = evaluation["all"]
-        print("%-40s %-22s %7d %8s %8s %7s %9s %6d" % (
+        print("%-40s %-22s %7d %8s %8s %6d" % (
             info["run"][-40:], str(info["model"])[-22:], evaluation["scored"],
-            metrics["accuracy"], metrics["macro_f1"], metrics["nei_rate"],
-            metrics["decided_accuracy"], evaluation["statuses"].get("error", 0),
+            metrics["accuracy"], metrics["macro_f1"], evaluation["statuses"].get("error", 0),
         ))
     for info, evaluation in rows:
         confusion = evaluation["all"]["confusion"]
-        print("  %s confusion (gold -> predicted TRUE/FALSE/NEI): TRUE %s, FALSE %s" % (
+        print("  %s confusion (gold -> predicted TRUE/FALSE): TRUE %s, FALSE %s" % (
             info["run"][-40:],
-            [confusion["TRUE"][label] for label in PREDICTED_LABELS],
-            [confusion["FALSE"][label] for label in PREDICTED_LABELS],
+            [confusion["TRUE"][label] for label in GOLD_LABELS],
+            [confusion["FALSE"][label] for label in GOLD_LABELS],
         ))
         # The TRUE paper's protocol: completed records only, TRUE as the positive class.
         completed, true = evaluation["completed"], evaluation["completed"]["per_class"]["TRUE"]

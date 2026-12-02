@@ -14,7 +14,7 @@ FINISHED_STATUSES = {"ok", "partial"}
 def input_error_result(error, stage="input"):
     return {
         "claim": None,
-        "verdict": "NEI",
+        "verdict": "FALSE",
         "explanation": "Verification could not be completed because the " + stage + " step failed.",
         "status": "error",
         "errors": [{"stage": stage, "message": str(error)[:500]}],

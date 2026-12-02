@@ -19,7 +19,6 @@ from .text import plain_explanation
 LABEL_COMPOSITION = {
     "TRUE": ["True", "Mostly True", "Correct Attribution"],
     "FALSE": ["False", "Miscaptioned", "Mixture", "Fake", "Mostly False"],
-    "NEI": [],
 }
 PILLARS = ("provenance", "source", "date", "location", "motivation")
 # The claim dimension that makes a pillar applicable; provenance always applies.
@@ -109,6 +108,7 @@ Decide each component verdict, then the overall verdict.
 - TRUE: the supplied information shows the claim is genuine as stated.
 - FALSE: it shows the claim, a material part of it or its caption is false or misleading.
 - When the information neither confirms nor refutes the claim, choose the label it makes more likely.
+- confidence: how likely that verdict is right, an integer from 50 (either label is as likely) to 100 (certain). Give one with every verdict.
 - Never decide by counting.
 - Explanations: one or two short sentences in the claim's language, without URLs or evidence IDs.
 - open_questions name the facts that remain unresolved; use [] when none.
@@ -297,11 +297,15 @@ def _decide(runtime, components, results, context, evidence):
         # The model writes keys in this order, so the overall label follows the component labels.
         "response_template": {
             "component_verdicts": [
-                {"component_id": r["component_id"], "explanation": "Explain the component verdict.", "verdict": "TRUE | FALSE"}
+                {
+                    "component_id": r["component_id"], "explanation": "Explain the component verdict.",
+                    "verdict": "TRUE | FALSE", "confidence": "50-100",
+                }
                 for r in results
             ],
             "explanation": "Explain the overall verdict.",
             "verdict": "TRUE | FALSE",
+            "confidence": "50-100",
             "open_questions": [],
         },
     }
@@ -366,6 +370,7 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
             # No gate: the agent's label is final, as in 3MFact. grounded records whether the
             # checked findings would also have passed the gate of the three-label design.
             verdict=decision["verdict"],
+            confidence=decision["confidence"],
             proposed_verdict=decision["verdict"],
             explanation=plain_explanation(decision["explanation"]),
         )
@@ -376,6 +381,7 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
         "aggregator_agent": "verdict_agent",
         "component_results": results,
         "verdict": raw["verdict"],
+        "confidence": raw["confidence"],
         "proposed_verdict": raw["verdict"],
         "grounded": _verdict_is_grounded(raw["verdict"], results),
         "explanation": plain_explanation(raw["explanation"]),
