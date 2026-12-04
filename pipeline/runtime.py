@@ -10,7 +10,7 @@ from stages.vision import VISION_PROMPT, evenly_spaced, normalize_vision_analysi
 from utils.errors import StopRun
 from utils.llm_server import chat, check_server, complete, served_model_id, server_has_vision, server_url
 
-from .output_schemas import VisionOutput, parse_json_object, validate_output
+from .output_schemas import VisionOutput, parse_json_object, validate_output, vision_request_schema
 
 CONTEXT_TOKENS = 32768
 
@@ -166,7 +166,7 @@ class QwenRuntime:
                 },
                 {"role": "user", "content": content},
             ]
-            raw = _parse_output(*chat(self.url, messages, 1024), 1024)
+            raw = _parse_output(*chat(self.url, messages, 2048, vision_request_schema()), 2048)
             analysis = validate_output(VisionOutput, normalize_vision_analysis(raw))
             return {
                 **analysis,

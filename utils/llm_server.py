@@ -46,7 +46,7 @@ def complete(url, token_ids, max_new_tokens, json_schema=None):
     return data["content"], data.get("tokens_predicted", 0)
 
 
-def chat(url, messages, max_new_tokens):
+def chat(url, messages, max_new_tokens, json_schema=None):
     # Images arrive as PIL images in the transformers message format.
     converted = [
         {
@@ -59,16 +59,15 @@ def chat(url, messages, max_new_tokens):
         }
         for message in messages
     ]
-    data = _call(
-        url,
-        "/v1/chat/completions",
-        {
-            "messages": converted,
-            "max_tokens": max_new_tokens,
-            "chat_template_kwargs": {"enable_thinking": False},
-            **GREEDY,
-        },
-    )
+    payload = {
+        "messages": converted,
+        "max_tokens": max_new_tokens,
+        "chat_template_kwargs": {"enable_thinking": False},
+        **GREEDY,
+    }
+    if json_schema is not None:
+        payload["json_schema"] = json_schema
+    data = _call(url, "/v1/chat/completions", payload)
     return data["choices"][0]["message"]["content"], (data.get("usage") or {}).get("completion_tokens", 0)
 
 

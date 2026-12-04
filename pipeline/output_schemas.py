@@ -134,6 +134,14 @@ def verdict_request_schema(component_ids: list[str]) -> dict:
     })
 
 
+def vision_request_schema() -> dict:
+    items = {"type": "array", "items": {"type": "string", "maxLength": 300}, "maxItems": 3}
+    return _object({
+        name: {"type": "string", "maxLength": 500} if name == "scene_summary" else items
+        for name in VisionOutput.model_fields
+    })
+
+
 def _validation_message(model, error):
     errors = error.errors(include_input=False, include_url=False)
     details = []

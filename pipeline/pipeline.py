@@ -5,13 +5,14 @@ from utils.errors import StopRun
 from utils.files import now, write_json
 
 from .assessment import judge_claim
-from .evidence import LOOSE_CHARS, EvidenceStore
+from .evidence import LOOSE_CHARS, EvidenceStore, _loose_text
 from .media import prepare_media
 from .output_schemas import ClaimNormalizationOutput, validate_output
 from .retrieval import collect_evidence
 from .runtime import QwenRuntime
 
 DIMENSIONS = ("subject", "action", "time", "location", "attribution", "context")
+QUOTE_SWAP = str.maketrans({"\u201c": "\u2018", "\u201d": "\u2019", '"': "'"})
 NORMALIZE_PROMPT = """Extract assertions from the supplied claim. Output only JSON with exactly this shape:
 {"claim_components":[{"text":"","subject":null,"action":null,"time":null,"location":null,"attribution":null,"context":null}]}
 
@@ -77,11 +78,12 @@ def _claim_passage(text, claim):
 
 def _normalize_claim(runtime, claim, errors):
     raw = runtime.generate(
-        NORMALIZE_PROMPT, {"claim": claim}, max_new_tokens=2048, output_model=ClaimNormalizationOutput
+        NORMALIZE_PROMPT, {"claim": claim.translate(QUOTE_SWAP)}, max_new_tokens=2048,
+        output_model=ClaimNormalizationOutput,
     )
     components = validate_output(ClaimNormalizationOutput, raw)["claim_components"]
     normalized = " ".join(claim.split())
-    folded = normalized.casefold()
+    folded = _loose_text(claim)[0]
     output = []
     for index, component in enumerate(components, 1):
         text = _claim_passage(" ".join(component["text"].split()), normalized)
@@ -92,7 +94,8 @@ def _normalize_claim(runtime, claim, errors):
             value = component[dimension]
             if value is not None:
                 value = " ".join(value.split())
-                if value.casefold() not in folded:
+                needle = _loose_text(value)[0].strip()
+                if not needle or needle not in folded:
                     errors.append({
                         "stage": "normalize",
                         "component_id": row["id"],
