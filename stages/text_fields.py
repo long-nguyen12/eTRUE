@@ -5,7 +5,6 @@ PILLAR_EVIDENCE_TYPES = {
         "dataset_transcript",
         "fact_check_article",
         "fact_check_evidence",
-        "local_visual_match",
         "provenance_image_candidate",
         "provenance_search_candidate",
     },

@@ -12,7 +12,7 @@ from utils.records import sidecar_path
 log = logging.getLogger("etrue")
 
 # Stage names whose stage_results key differs from the stage name.
-RESULT_KEYS = {"match": "local_visual_matching", "transcript": "asr"}
+RESULT_KEYS = {"transcript": "asr"}
 INCOMPLETE_STATUSES = {"error", "parse_error", "partial"}
 MAX_CONSECUTIVE_FAILURES = 20
 

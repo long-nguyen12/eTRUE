@@ -15,7 +15,6 @@ TEXT_JOBS = tuple(job["name"] for job in TEXT_PROMPT_JOBS)
 COMPONENT_PILLARS = {
     "build": PILLARS,  # sidecar skeletons and dataset metadata
     "bootstrap": PILLARS,
-    "match": ("provenance",),  # CLIP local near-duplicates
     "vision": ("location",),  # visual location route
     "web": ("provenance", "source", "date", "motivation"),  # yt-dlp metadata, Wayback
     "transcript": ("provenance", "date", "location", "motivation"),  # ASR evidence

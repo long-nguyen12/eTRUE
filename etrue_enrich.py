@@ -20,14 +20,13 @@ QWEN_STAGES = {"vision", "text", "factcheck"}
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "stage", choices=PIPELINE_STAGES + ("all",), help="all runs every stage except match and factcheck"
+        "stage", choices=PIPELINE_STAGES + ("all",), help="all runs every stage except factcheck"
     )
     parser.add_argument("--source", type=Path, default=Path("data/TRUE_Dataset"))
     parser.add_argument("--output", type=Path, default=Path("data/eTRUE"))
     parser.add_argument("--ids", default="all", help="ID file or 'all' (default: all records)")
     parser.add_argument("--limit", type=int, default=None, help="Limit the number of records to process")
     parser.add_argument("--force", action="store_true", help="Overwrite existing bootstrap fields")
-    parser.add_argument("--clip-threshold", type=float, default=0.95)
     parser.add_argument(
         "--resume", action="store_true",
         help="Skip records whose stage result already succeeded and is not stale",
@@ -64,8 +63,6 @@ def run_stage(stage, args, records):
     resume = {"resume": args.resume}
     if stage == "bootstrap":
         return module.run(records, args.source, args.output, args.force, **resume)
-    if stage == "match":
-        return module.run(records, args.source, args.output, args.clip_threshold, **resume)
     if stage == "vision":
         return module.run(records, args.source, args.output, batch_size=args.batch_size, **resume)
     if stage in {"text", "factcheck"}:
