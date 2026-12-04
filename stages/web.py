@@ -16,7 +16,7 @@ from utils.http import request, thread_session
 from utils.json_ld import public_http_url
 from utils.media_metadata import CORE_METADATA_FIELDS, METADATA_FIELD_PATHS, extract_media
 from utils.records import normalize_date, normalize_platform
-from utils.social_url import normalize_social_url
+from utils.social_url import FACEBOOK_HOSTS, X_HOSTS, normalize_social_url
 from utils.ytdlp import cookie_file_from_env
 
 
@@ -54,6 +54,18 @@ WAYBACK_BREAKER = _CircuitBreaker(limit=10, cooldown=300)
 def wayback_earliest(url, session):
     url = normalize_social_url(url)
     return cached("wayback", url, lambda: _wayback_earliest(url, session))
+
+
+def archive_fallback_url(original_url):
+    # Wayback seldom holds the normalized X and Facebook URLs (x.com/i/web/status/<id>,
+    # facebook.com/watch/?v=<id>) but often holds the post URL that TRUE gives (B1).
+    url = str(original_url or "").strip()
+    parts = urlsplit(url)
+    host = (parts.hostname or "").removeprefix("www.")
+    status = re.match(r"/([^/]+)/status(?:es)?/(\d+)", parts.path)
+    if host in X_HOSTS and status and status.group(1) != "i":
+        return f"https://twitter.com/{status.group(1)}/status/{status.group(2)}"
+    return url if host in FACEBOOK_HOSTS else None
 
 
 def _wayback_earliest(url, session):
@@ -221,6 +233,17 @@ def enrich_record(record, extra, cookie_file, output):
         if public_http_url(url)
         else None
     )
+    fallback = archive_fallback_url(original_url)
+    if archive is None and not archive_errors and fallback and fallback != url and public_http_url(fallback):
+        archive = optional_result(
+            archive_errors,
+            "wayback",
+            lambda: cached("wayback", fallback, lambda: _wayback_earliest(fallback, session)),
+        )
+        if archive:
+            # A capture of this same post: provenance compares it with the record's video URL,
+            # which is the URL that TRUE gives.
+            archive = {**archive, "url": original_url}
     # Downloaded now because Instagram, TikTok and Facebook thumbnail URLs expire.
     thumbnail_url = extraction["metadata"].get("thumbnail_url")
     thumbnail_errors = []

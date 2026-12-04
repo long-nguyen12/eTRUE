@@ -9,7 +9,7 @@ log = logging.getLogger("etrue")
 
 # Bounds image tokens per frame, matching pipeline/runtime.py.
 MAX_PIXELS = 1280 * 28 * 28
-# Smallest llama-server context: text requests take up to 8192 + 512 tokens, and the server
+# Smallest llama-server context: text requests take up to 12288 + 512 tokens, and the server
 # decides how many tokens the four keyframes of a vision request take.
 MIN_CONTEXT = 16384
 
@@ -83,11 +83,12 @@ class QwenModel:
         inputs = self.tokenizer(list(prompts), return_tensors="pt", padding=True, truncation=False)
         return self._generate(inputs, max_new_tokens)
 
-    def generate_vision(self, conversations, max_new_tokens):
+    def generate_vision(self, conversations, max_new_tokens, json_schema=None):
         if not conversations:
             return []
         if self.url:
-            return [chat(self.url, conversation, max_new_tokens)[0] for conversation in conversations]
+            return [chat(self.url, conversation, max_new_tokens, json_schema)[0] for conversation in conversations]
+        # The transformers path has no grammar: json_schema is not applied.
         # Newer transformers take processor options in processor_kwargs; older ones take them directly.
         parameters = inspect.signature(self.processor.apply_chat_template).parameters
         padding = {"processor_kwargs": {"padding": True}} if "processor_kwargs" in parameters else {"padding": True}

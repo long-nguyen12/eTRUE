@@ -181,6 +181,8 @@ def _google_image_matches(session, api_key, names, contents):
         },
         timeout=30,
     )
+    # A rejected key or disabled billing stops the run, as for Serper (B2).
+    check_api_key("Google Vision", "GOOGLE_CLOUD_VISION_API_KEY", response)
     response.raise_for_status()
     annotations = response.json().get("responses") or []
     pages = {}

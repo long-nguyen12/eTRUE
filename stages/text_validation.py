@@ -85,6 +85,9 @@ def field_evidence_ids(extra, key, pillar, value):
         for evidence in extra.get("evidence", [])
         if evidence.get("id") and evidence.get("type") in allowed
     ]
+    if key in {"estimated_date", "verified_location"}:
+        # The claim states the claimed date and place, not the real ones (C1).
+        candidates = [evidence for evidence in candidates if evidence.get("type") != "claim_text"]
 
     if key in TEXT_ENUM_FIELDS or key in TEXT_BOOLEAN_FIELDS:
         selected = [evidence["id"] for evidence in candidates]

@@ -39,6 +39,20 @@ Limits:
 - No Markdown, no explanation.
 """.strip()
 
+# Grammar-constrained output on llama-server, at the limits normalize_vision_analysis applies: with
+# 512 free tokens the model can repeat list items until the JSON is cut (A2). Same schema as the
+# verifier's vision_request_schema on dev (19d5fbb).
+_VISION_LIST = {"type": "array", "items": {"type": "string", "maxLength": 300}, "maxItems": 3}
+VISION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "scene_summary": {"type": "string", "maxLength": 500},
+        **{key: _VISION_LIST for key in (*CLUE_CATEGORIES, "candidate_locations")},
+    },
+    "required": ["scene_summary", *CLUE_CATEGORIES, "candidate_locations"],
+    "additionalProperties": False,
+}
+
 
 def normalize_vision_analysis(value):
     aliases = {
@@ -223,7 +237,8 @@ def run(records, source, output, *, model=None, batch_size=4, resume=False):
 
             outputs = (model or shared_qwen(MODELS["vision"])).generate_vision(
                 [_conversation(frames_by_record[index]) for index in with_frames],
-                max_new_tokens=512,
+                max_new_tokens=2048,
+                json_schema=VISION_SCHEMA,
             )
             generated = dict(zip(with_frames, outputs))
         for index, (_, extra) in enumerate(items):

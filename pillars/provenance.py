@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urlsplit
 
 from utils.evidence import add_field_evidence
 from utils.records import canonical_video_key, normalize_date
@@ -95,6 +96,14 @@ def _same_url(left, right):
     return bool(left and right and _url_key(left) == _url_key(right))
 
 
+def _cannot_be_copy(url):
+    # A home page is dated by its first archive capture and a Wikipedia article by its creation,
+    # not by when the video appeared on it (C3).
+    parts = urlsplit(str(url))
+    host = (parts.hostname or "").removeprefix("www.")
+    return not parts.path.strip("/") or host == "wikipedia.org" or host.endswith(".wikipedia.org")
+
+
 def _exact_search_phrase_is_present(item):
     if item.get("query_type") not in {"transcript", "caption"}:
         return False
@@ -115,7 +124,7 @@ def _build_image_matches(pages):
     matched_pages = []
     for page in pages:
         url = _candidate_url(page)
-        if not url:
+        if not url or _cannot_be_copy(url):
             continue
         match_types = list(page.get("match_types") or [])
         if not set(match_types) & {"full", "partial"}:
@@ -142,7 +151,7 @@ def _build_text_matches(text_results):
         if not _exact_search_phrase_is_present(item):
             continue
         url = _candidate_url(item)
-        if not url:
+        if not url or _cannot_be_copy(url):
             continue
         query_type = item["query_type"]
         match = {

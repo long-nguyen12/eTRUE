@@ -1,8 +1,9 @@
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
-from pillars.provenance import apply_search_provenance
+from pillars.provenance import _same_url, apply_search_provenance
 from stages.runner import each_record, run_records
 from stages.search_clients import MAX_QUERIES, google_image_matches, select_keyframes, text_search
 from stages.web import wayback_earliest
@@ -12,6 +13,7 @@ from utils.files import now, trim
 from utils.http import thread_session
 from utils.json_ld import fetch_page_metadata, public_http_url
 from utils.records import frame_paths, normalize_date
+from utils.social_url import normalize_social_url
 
 
 def quoted_phrase(value):
@@ -59,6 +61,25 @@ def build_query_specs(record, extra):
     return unique[:MAX_QUERIES]
 
 
+def _same_page(left, right):
+    # twitter.com/user/status/<id> redirects to x.com/<Handle>/status/<id>: the same post.
+    return _same_url(left, right) or _same_url(
+        normalize_social_url(left, resolve_redirects=False),
+        normalize_social_url(right, resolve_redirects=False),
+    )
+
+
+def page_metadata(item, metadata):
+    # What a fetched page adds to a search result (A1). A page that redirected elsewhere (a login
+    # wall, a consent page, a home page) describes that page, so it adds nothing. The result keeps
+    # its own title and snippet, and a canonical URL naming the home page is not taken.
+    if not metadata or not _same_page(metadata.get("final_url") or item["url"], item["url"]):
+        return {}
+    if urlsplit(metadata.get("canonical_url") or "").path.strip("/") in {"", "undefined"}:
+        metadata = {key: value for key, value in metadata.items() if key not in {"canonical_url", "webpage_url"}}
+    return {key: value for key, value in metadata.items() if not item.get(key)}
+
+
 def enrich_candidates(candidates, errors):
     def enrich_one(item):
         session = thread_session()
@@ -67,8 +88,7 @@ def enrich_candidates(candidates, errors):
             item["url"] + " metadata",
             lambda: fetch_page_metadata(session, item["url"], include_article_text=True),
         )
-        if metadata:
-            item.update(metadata)
+        item.update(page_metadata(item, metadata))
         # Wayback allows ~20 calls/minute: a page that states its own publication date
         # needs no archive date (the candidate date is the earliest of the two).
         if normalize_date(item.get("published_at")):
@@ -139,6 +159,9 @@ def search_record(record, extra, source, output, text_search_api, vision_key):
         if image_search is not None:
             enrich_candidates(image_search.get("pages") or [], image_search.setdefault("errors", []))
             result["image_search"] = image_search
+        elif result["status"] == "ok":
+            # Without reverse image search the record is incomplete: --resume runs it again (B2).
+            result["status"] = "partial"
     elif not vision_key:
         result["image_search_status"] = "skipped: GOOGLE_CLOUD_VISION_API_KEY is not set"
     else:
@@ -216,6 +239,8 @@ def add_search_evidence(extra, result):
 
 def search_one(record, extra, source, output, text_search_api, vision_key):
     result = search_record(record, extra, source, output, text_search_api, vision_key)
+    # Nothing is applied from a partial result: provenance can replace original_caption, which
+    # the caption query reads, and the rerun must start from the same record (B2).
     if result.get("status") == "ok":
         evidence_by_url = add_search_evidence(extra, result)
         apply_search_provenance(

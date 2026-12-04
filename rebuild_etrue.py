@@ -44,8 +44,9 @@ def run(*arguments):
         message = f"{arguments[0]} failed with exit code {process.returncode}"
         if quota_exceeded:
             message += (
-                "\nThe search API key ran out of credits (or was rejected). Unfinished records were left"
-                " untouched: put a new SERPER_API_KEY in .env, then run\n"
+                "\nA search API key ran out of credits (or was rejected). Unfinished records were left"
+                " untouched: put a new key in .env (SERPER_API_KEY or GOOGLE_CLOUD_VISION_API_KEY, as"
+                " the error above says), then run\n"
                 "    python rebuild_etrue.py --output <same output> --resume"
             )
         raise SystemExit(message)
@@ -119,9 +120,27 @@ def preflight():
             "without it earliest_online_date stays empty"
         )
 
-    if not os.environ.get("GOOGLE_CLOUD_VISION_API_KEY"):
+    vision_key = os.environ.get("GOOGLE_CLOUD_VISION_API_KEY")
+    if not vision_key:
         # eTRUE_v3 was built without it, so it has no reverse-image search.
         problems.append("GOOGLE_CLOUD_VISION_API_KEY is not set (reverse-image search needs it)")
+    else:
+        # One real call (1 of the 1000 free units a month): a key that is set can still be
+        # rejected, and the search stage would then run without reverse-image search (B2).
+        try:
+            from stages.search_clients import google_image_matches
+
+            frame = next((SOURCE / "test_output").glob("*/*.jpeg"), None)
+            if frame is None:
+                problems.append("no keyframe to test Google Vision with")
+            else:
+                result = google_image_matches(requests.Session(), vision_key, [frame])
+                if result["errors"]:
+                    problems.append("Google Vision: " + "; ".join(result["errors"]))
+                else:
+                    print(f"Google Vision: OK ({len(result['pages'])} pages for {frame.as_posix()})")
+        except Exception as error:
+            problems.append(f"Google Vision: {type(error).__name__}: {error}")
     if not shutil.which("deno"):
         print("WARNING: deno is not installed; yt-dlp extracts YouTube without a JS runtime (some formats missing)")
     return problems

@@ -228,7 +228,9 @@ def geocode_record(extra, session):
         if rejected:
             _clear_verified(extra)
         results_key["geocode"] = {
-            "status": "rejected" if rejected else "error",
+            # An empty Nominatim answer is cached, so --resume would get it again: only a failed
+            # request is an error (C2).
+            "status": "rejected" if rejected else "error" if results["verified"].get("error") else "no_match",
             "reason": (
                 "verified location is not a city, region, state, or country"
                 if rejected

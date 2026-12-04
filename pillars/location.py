@@ -138,8 +138,12 @@ def apply_location_rules(extra, event_grounding_text, evidence_ids):
             add_field_evidence(
                 extra, "location.claimed_location", evidence_ids
             )
+        # The fact-check article says where the video is from; the claim does not (C1).
+        claim_ids = {
+            evidence.get("id") for evidence in extra.get("evidence") or [] if evidence.get("type") == "claim_text"
+        }
         add_field_evidence(
-            extra, "location.verified_location", evidence_ids
+            extra, "location.verified_location", [i for i in evidence_ids if i not in claim_ids]
         )
 
     claimed_location = location.get("claimed_location")

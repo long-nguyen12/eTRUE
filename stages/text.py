@@ -11,7 +11,9 @@ from utils.model_output import parse_json_output
 
 log = logging.getLogger("etrue")
 
-DEFAULT_MAX_INPUT_TOKENS = 8192
+# Up to 10 reverse-image pages join the evidence: with 8192, about 5% of records would have a job
+# over the budget and stay partial (A3). MIN_CONTEXT in stages/qwen.py leaves room for it.
+DEFAULT_MAX_INPUT_TOKENS = 12288
 
 
 def parse_job_output(job, generated):
