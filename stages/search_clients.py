@@ -1,7 +1,9 @@
 import base64
 import hashlib
+import logging
 import os
 import re
+import threading
 from html import unescape
 
 from utils.cache import cached
@@ -9,6 +11,8 @@ from utils.errors import StopRun
 from utils.files import trim
 from utils.http import request
 from utils.records import evenly_spaced
+
+log = logging.getLogger("etrue")
 
 # Text-search queries per claim, for every stage and pipeline that searches.
 MAX_QUERIES = 3
@@ -37,6 +41,54 @@ def check_api_key(provider, variable, response):
             f"Its credits are used up or it is invalid: put a new key in {variable} (.env) "
             "and continue with --resume."
         )
+
+
+def api_keys(variable):
+    # One key, or several separated by commas: SERPER_API_KEY=key1,key2,key3
+    return list(dict.fromkeys(key.strip() for key in os.environ.get(variable, "").split(",") if key.strip()))
+
+
+class KeyRing:
+    # Keys used in order. A key that the API rejects (credits used up, or invalid) is skipped for
+    # the rest of the process; the run stops only when every key has been rejected.
+
+    def __init__(self, provider, variable, keys):
+        self.provider, self.variable, self.keys = provider, variable, keys
+        self.index = 0
+        self.last_error = None
+        self.lock = threading.Lock()
+
+    def current(self):
+        with self.lock:
+            if self.index >= len(self.keys):
+                raise SearchQuotaExceeded(
+                    f"{self.provider} rejected every key in {self.variable} ({len(self.keys)}). "
+                    f"Last error: {self.last_error}"
+                )
+            return self.index, self.keys[self.index]
+
+    def reject(self, index, error, status):
+        with self.lock:
+            if index != self.index:
+                return  # a parallel request already moved past this key
+            self.index += 1
+            self.last_error = error
+            if self.index < len(self.keys):
+                log.warning(
+                    "%s key %d of %d was rejected (HTTP %s); switching to key %d",
+                    self.provider, index + 1, len(self.keys), status, self.index + 1,
+                )
+
+
+_KEY_RINGS = {}
+_KEY_RINGS_LOCK = threading.Lock()
+
+
+def key_ring(provider, variable, keys):
+    # One ring per key list, so every caller in the process (one per record in the verifier)
+    # skips a key that another caller found rejected.
+    with _KEY_RINGS_LOCK:
+        return _KEY_RINGS.setdefault((variable, tuple(keys)), KeyRing(provider, variable, keys))
 
 
 def brave_results(session, api_key, query):
@@ -72,21 +124,27 @@ def _brave_results(session, api_key, query):
     return results
 
 
-def serper_results(session, api_key, query):
-    return cached("serper", query, lambda: _serper_results(session, api_key, query))
+def serper_results(session, keys, query):
+    return cached("serper", query, lambda: _serper_results(session, keys, query))
 
 
-def _serper_results(session, api_key, query):
-    response = request(
-        session,
-        "POST",
-        SERPER_URL,
-        provider="serper",
-        headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-        json={"q": query, "num": 5},
-        timeout=20,
-    )
-    check_api_key("Serper", "SERPER_API_KEY", response)
+def _serper_results(session, keys, query):
+    while True:
+        index, api_key = keys.current()
+        response = request(
+            session,
+            "POST",
+            SERPER_URL,
+            provider="serper",
+            headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+            json={"q": query, "num": 5},
+            timeout=20,
+        )
+        try:
+            check_api_key("Serper", "SERPER_API_KEY", response)
+            break
+        except SearchQuotaExceeded as error:
+            keys.reject(index, error, response.status_code)
     response.raise_for_status()
     results = []
     for rank, item in enumerate((response.json().get("organic") or [])[:5], 1):
@@ -104,9 +162,10 @@ def _serper_results(session, api_key, query):
 
 
 def text_search():
-    serper_key = os.environ.get("SERPER_API_KEY")
-    if serper_key:
-        return "Serper", lambda session, query: serper_results(session, serper_key, query)
+    serper_keys = api_keys("SERPER_API_KEY")
+    if serper_keys:
+        keys = key_ring("Serper", "SERPER_API_KEY", serper_keys)
+        return "Serper", lambda session, query: serper_results(session, keys, query)
     brave_key = os.environ.get("BRAVE_SEARCH_API_KEY")
     if brave_key:
         return "Brave Search", lambda session, query: brave_results(session, brave_key, query)

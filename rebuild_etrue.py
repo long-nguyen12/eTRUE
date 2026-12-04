@@ -46,7 +46,8 @@ def run(*arguments):
             message += (
                 "\nA search API key ran out of credits (or was rejected). Unfinished records were left"
                 " untouched: put a new key in .env (SERPER_API_KEY or GOOGLE_CLOUD_VISION_API_KEY, as"
-                " the error above says), then run\n"
+                " the error above says; SERPER_API_KEY takes several keys separated by commas, used"
+                " in turn), then run\n"
                 "    python rebuild_etrue.py --output <same output> --resume"
             )
         raise SystemExit(message)
@@ -93,14 +94,15 @@ def preflight():
             problems.append(f"missing {path}")
 
     try:
-        from stages.search_clients import text_search
+        from stages.search_clients import api_keys, text_search
 
         provider, search = text_search()
         if provider != "Serper":
             print(f"WARNING: text search uses {provider}; set SERPER_API_KEY to use Serper")
         hits = search(requests.Session(), "flooding Hanoi Typhoon Yagi")
         if hits:
-            print(f"{provider}: OK ({len(hits)} results, e.g. {hits[0]['url']})")
+            keys = f"{len(api_keys('SERPER_API_KEY'))} key(s), " if provider == "Serper" else ""
+            print(f"{provider}: OK ({keys}{len(hits)} results, e.g. {hits[0]['url']})")
         else:
             problems.append(f"{provider} returned no results for a test query")
     except Exception as error:

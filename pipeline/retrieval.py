@@ -9,6 +9,7 @@ from bs4 import BeautifulSoup
 
 from stages.search_clients import (
     MAX_QUERIES,
+    api_keys,
     google_image_matches,
     select_keyframes,
     text_search,
@@ -206,6 +207,8 @@ def _error(errors, stage, error):
         secret = os.environ.get(name)
         if secret:
             message = message.replace(secret, "[redacted]")
+    for secret in api_keys("SERPER_API_KEY"):  # each key of a comma-separated list
+        message = message.replace(secret, "[redacted]")
     message = re.sub(
         r"([?&](?:key|api_key|token)=)[^&\s]+", r"\1[redacted]", message, flags=re.I
     )
