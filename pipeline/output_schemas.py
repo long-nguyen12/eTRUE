@@ -5,6 +5,9 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, StringC
 
 NonemptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 VerdictLabel = Literal["TRUE", "FALSE"]
+FineLabel = Literal[
+    "True", "Mostly True", "Correct Attribution", "False", "Miscaptioned", "Mixture", "Fake", "Mostly False"
+]
 Confidence = Annotated[int, Field(ge=50, le=100)]
 
 
@@ -77,8 +80,10 @@ class ComponentVerdict(OutputModel):
 
 class VerdictOutput(OutputModel):
     verdict: VerdictLabel
+    fine_label: FineLabel
     confidence: Confidence
     explanation: str
+    pillar_explanations: dict[str, str]
     component_verdicts: Annotated[list[ComponentVerdict], Field(min_length=1)]
 
 
@@ -114,9 +119,10 @@ def agent_request_schema(component_ids: list[str], citable: list[str], provenanc
     return _object({"assessments": _per_component(entries)})
 
 
-def verdict_request_schema(component_ids: list[str]) -> dict:
+def verdict_request_schema(component_ids: list[str], pillars: list[str], fine_labels: dict) -> dict:
     schema = VerdictOutput.model_json_schema()
     component, top = schema["$defs"]["ComponentVerdict"]["properties"], schema["properties"]
+    explanation = {**top["explanation"], "maxLength": 400}
     entries = [
         _object({
             "component_id": {"const": component_id},
@@ -126,12 +132,20 @@ def verdict_request_schema(component_ids: list[str]) -> dict:
         })
         for component_id in component_ids
     ]
-    return _object({
+    shared = {
         "component_verdicts": _per_component(entries),
-        "explanation": {**top["explanation"], "maxLength": 400},
-        "verdict": top["verdict"],
-        "confidence": top["confidence"],
-    })
+        "pillar_explanations": _object({pillar: explanation for pillar in pillars}),
+        "explanation": explanation,
+    }
+    return {"anyOf": [
+        _object({
+            **shared,
+            "verdict": {"const": verdict},
+            "fine_label": {"enum": list(labels)},
+            "confidence": top["confidence"],
+        })
+        for verdict, labels in fine_labels.items()
+    ]}
 
 
 def vision_request_schema() -> dict:

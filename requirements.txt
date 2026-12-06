@@ -14,3 +14,4 @@ beautifulsoup4==4.13.4
 num2words==0.5.14
 yt-dlp
 faster-whisper>=1.2,<2
+deepeval==4.3.7

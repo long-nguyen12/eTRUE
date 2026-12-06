@@ -92,7 +92,7 @@ VERDICT_PROMPT = """
 You are verdict_agent for a video fact-check. Return only a JSON object matching response_template.
 
 # Task
-Decide each component verdict, then the overall verdict.
+Decide each component verdict, explain each pillar, then give the overall verdict and its fine label.
 - checked_assessments hold the findings of the core and pillar agents after their quotes were checked: supported and refuted findings rest on exact quotes from retrieved evidence, and unknown means no quote held.
 - Weigh these findings together with the supplied evidence and video_context.
 - asserted_by_claim is false when the claim states nothing about that aspect; the agent then checked only what the claim implies.
@@ -108,7 +108,15 @@ Decide each component verdict, then the overall verdict.
 - When the information neither confirms nor refutes the claim, choose the label it makes more likely.
 - confidence: how likely that verdict is right, an integer from 50 (either label is as likely) to 100 (certain). Give one with every verdict.
 - Never decide by counting.
-- Explanations: one or two short sentences in the claim's language, without URLs or evidence IDs.
+- Explanations: one or two short sentences in the claim's language, including the date and location evidence if available, without URLs or evidence IDs.
+
+# Pillar explanations
+- pillar_explanations hold one explanation per pillar: what the findings and evidence show about that aspect of the claim and how it bears on the overall verdict. When nothing is known about an aspect, say so.
+
+# Fine label
+- fine_label is the fact-check rating within the overall verdict.
+- TRUE ratings: True (the primary elements of the claim are demonstrably true); Mostly True (the primary elements are true, but some ancillary details are inaccurate); Correct Attribution (quoted speech or text is correctly attributed to the person who said or wrote it).
+- FALSE ratings: False (the primary elements of the claim are demonstrably false); Mostly False (the primary elements are false, but some ancillary details are accurate); Mixture (the claim has significant elements of both truth and falsity); Miscaptioned (real, unmanipulated footage whose accompanying description falsely states its origin, context or meaning); Fake (footage or audio manipulated or created with CGI, AI or other editing tools).
 """
 
 
@@ -248,7 +256,7 @@ def _run_agent(runtime, name, components, context, evidence, video_archives=()):
     return by_id
 
 
-def _decide(runtime, components, results, context, evidence):
+def _decide(runtime, components, results, context, evidence, pillars):
     data = {
         "agent": "verdict_agent",
         "claim_components": deepcopy(components),
@@ -272,21 +280,32 @@ def _decide(runtime, components, results, context, evidence):
                 }
                 for r in results
             ],
+            "pillar_explanations": {
+                pillar: "What the findings show about " + ASPECTS[pillar] + " and how it bears on the verdict."
+                for pillar in pillars
+            },
             "explanation": "Explain the overall verdict.",
             "verdict": "TRUE | FALSE",
+            "fine_label": "; ".join(
+                " | ".join(labels) + " if " + verdict for verdict, labels in LABEL_COMPOSITION.items()
+            ),
             "confidence": "50-100",
         },
     }
     raw = runtime.generate(
         VERDICT_PROMPT, data,
-        max_new_tokens=min(4096, max(1024, 512 + 256 * len(results))),
-        output_model=verdict_request_schema([r["component_id"] for r in results]),
+        max_new_tokens=min(4096, max(1024, 512 + 256 * len(results)) + 128 * len(pillars)),
+        output_model=verdict_request_schema([r["component_id"] for r in results], pillars, LABEL_COMPOSITION),
         external_knowledge=True,
     )
     raw = validate_output(VerdictOutput, raw)
     decisions = {d["component_id"]: d for d in raw["component_verdicts"]}
     if len(raw["component_verdicts"]) != len(results) or set(decisions) != {r["component_id"] for r in results}:
         raise ValueError("Return exactly one decision per claim component")
+    if set(raw["pillar_explanations"]) != set(pillars):
+        raise ValueError("Return exactly one explanation per pillar")
+    if raw["fine_label"] not in LABEL_COMPOSITION[raw["verdict"]]:
+        raise ValueError("fine_label must be a rating of the overall verdict")
     return raw, decisions
 
 
@@ -327,7 +346,8 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
         }
         for component_id in checked
     ]
-    raw, decisions = _decide(runtime, components, results, context, general)
+    pillars = [pillar for pillar in PILLARS if pillar not in ablate]
+    raw, decisions = _decide(runtime, components, results, context, general, pillars)
     for result in results:
         decision = decisions[result["component_id"]]
         result.update(
@@ -341,7 +361,9 @@ def judge_claim(components, store, runtime, payload=None, media_analysis=None, a
         "aggregator_agent": "verdict_agent",
         "component_results": results,
         "verdict": raw["verdict"],
+        "fine_label": raw["fine_label"],
         "confidence": raw["confidence"],
         "explanation": plain_explanation(raw["explanation"]),
+        "pillar_explanations": {pillar: plain_explanation(raw["pillar_explanations"][pillar]) for pillar in pillars},
         "citations": _citations(results),
     }

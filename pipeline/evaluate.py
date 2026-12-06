@@ -14,12 +14,13 @@ GOLD_LABELS = ("TRUE", "FALSE")
 RATING_LABELS = {
     rating: label for label, ratings in LABEL_COMPOSITION.items() for rating in ratings
 }
+FINE_LABELS = tuple(RATING_LABELS)
 COMPLETED_STATUSES = {"ok", "partial"}
 CONFIDENCE_BINS = ((50, 60), (60, 70), (70, 80), (80, 90), (90, 100))
 
 
-def _label(verdict):
-    return verdict if verdict in GOLD_LABELS else "FALSE"
+def _label(verdict, labels=GOLD_LABELS, fallback="FALSE"):
+    return verdict if verdict in labels else fallback
 
 
 def _read(path):
@@ -30,16 +31,16 @@ def _ratio(part, whole):
     return round(part / whole, 4) if whole else None
 
 
-def score(rows):
-    confusion = {gold: dict.fromkeys(GOLD_LABELS, 0) for gold in GOLD_LABELS}
+def score(rows, labels=GOLD_LABELS, fallback="FALSE"):
+    confusion = {gold: dict.fromkeys(labels, 0) for gold in labels}
     for gold, predicted in rows:
-        confusion[gold][_label(predicted)] += 1
+        confusion[gold][_label(predicted, labels, fallback)] += 1
     total = len(rows)
-    correct = sum(confusion[label][label] for label in GOLD_LABELS)
+    correct = sum(confusion[label][label] for label in labels)
     per_class, f1_scores = {}, []
-    for label in GOLD_LABELS:
+    for label in labels:
         hits = confusion[label][label]
-        predicted = sum(confusion[gold][label] for gold in GOLD_LABELS)
+        predicted = sum(confusion[gold][label] for gold in labels)
         support = sum(confusion[label].values())
         precision = hits / predicted if predicted else 0.0
         recall = hits / support if support else 0.0
@@ -85,6 +86,7 @@ def load_results(run_dir):
 
 def evaluate(results, gold, claim_ids):
     rows, completed, by_rating = [], [], defaultdict(list)
+    fine, fine_completed = [], []
     statuses, missing = Counter(), []
     for claim_id in claim_ids:
         result = results.get(claim_id)
@@ -96,8 +98,10 @@ def evaluate(results, gold, claim_ids):
         statuses[str(result.get("status"))] += 1
         rows.append(pair)
         by_rating[rating].append(pair)
+        fine.append((rating, result.get("fine_label")))
         if result.get("status") in COMPLETED_STATUSES:
             completed.append(pair)
+            fine_completed.append(fine[-1])
     return {
         "records": len(claim_ids),
         "scored": len(rows),
@@ -108,6 +112,10 @@ def evaluate(results, gold, claim_ids):
         "by_rating": {
             rating: {key: metrics[key] for key in ("records", "accuracy")}
             for rating, metrics in ((rating, score(pairs)) for rating, pairs in sorted(by_rating.items()))
+        },
+        "fine": {
+            "all": score(fine, FINE_LABELS, "False"),
+            "completed": score(fine_completed, FINE_LABELS, "False"),
         },
     }
 
@@ -301,6 +309,10 @@ def _print_table(title, rows):
         print("  %s paper metrics on %d completed records: Acc %s, Recall %s, Prec %s, F1 %s" % (
             info["run"][-40:], completed["records"], completed["accuracy"],
             true["recall"], true["precision"], true["f1"],
+        ))
+        fine = evaluation["fine"]["all"]
+        print("  %s fine-grained (8 ratings) on %d records: Acc %s, macroF1 %s" % (
+            info["run"][-40:], fine["records"], fine["accuracy"], fine["macro_f1"],
         ))
 
 
