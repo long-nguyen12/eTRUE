@@ -26,7 +26,8 @@ SIDES = ("supporting_citations", "refuting_citations")
 UNGROUNDED = "Insufficient independently grounded evidence."
 CONFLICT = "Supporting and refuting evidence remain in conflict."
 EVIDENCE_ORDER = {
-    "retrieved_page": 0, "platform_metadata": 1, "geocoder_result": 1, "archive_record": 2, "keyframe_analysis": 3,
+    "platform_metadata": 0, "geocoder_result": 0, "archive_record": 0,
+    "retrieved_page": 1, "keyframe_analysis": 2,
 }
 ARCHIVE_PILLARS = ("provenance", "date")
 
@@ -156,7 +157,10 @@ def _video_archive_ids(evidence, payload):
     return [
         e["id"] for e in evidence
         if e["type"] == "archive_record" and e.get("verified")
-        and _post_key((e.get("archive") or {}).get("url") or "") == post
+        and (
+            _post_key((e.get("archive") or {}).get("url") or "") == post
+            or _post_key(e.get("requested_url") or "") == post
+        )
     ]
 
 
@@ -311,7 +315,10 @@ def _decide(runtime, components, results, context, evidence, pillars):
 
 def judge_claim(components, store, runtime, payload=None, media_analysis=None, ablate=()):
     context = _video_context(store, payload or {}, media_analysis)
-    evidence = sorted(store.items, key=lambda e: EVIDENCE_ORDER.get(e["type"], 4))
+    evidence = sorted(
+        store.items,
+        key=lambda e: (EVIDENCE_ORDER.get(e["type"], 3), -(e.get("retrieval_score") or 0.0)),
+    )
     general = [e for e in evidence if e["type"] != "geocoder_result"]
     video_archives = _video_archive_ids(store.items, payload)
     checked = {component["id"]: {} for component in components}

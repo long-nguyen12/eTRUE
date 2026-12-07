@@ -38,30 +38,32 @@ def check_api_key(provider, variable, response):
         )
 
 
-def serper_results(session, api_key, query):
-    return cached("serper", query, lambda: _serper_results(session, api_key, query))
+def serper_results(session, api_key, query, *, num=5):
+    namespace = "serper" if num == 5 else f"serper{num}"
+    return cached(namespace, query, lambda: _serper_results(session, api_key, query, num=num))
 
 
-def _serper_results(session, api_key, query):
+def _serper_results(session, api_key, query, *, num=5):
     response = request(
         session,
         "POST",
         SERPER_URL,
         provider="serper",
         headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-        json={"q": query, "num": 5},
+        json={"q": query, "num": num},
         timeout=20,
     )
     check_api_key("Serper", "SERPER_API_KEY", response)
     response.raise_for_status()
     results = []
-    for rank, item in enumerate((response.json().get("organic") or [])[:5], 1):
+    for rank, item in enumerate((response.json().get("organic") or [])[:num], 1):
         if item.get("link"):
             results.append(
                 {
                     "url": item["link"],
                     "title": trim(item.get("title"), 300),
                     "description": trim(item.get("snippet"), 500),
+                    "date": item.get("date"),
                     "rank": item.get("position") or rank,
                     "query": query,
                 }
@@ -69,10 +71,10 @@ def _serper_results(session, api_key, query):
     return results
 
 
-def text_search():
+def text_search(*, num=5):
     serper_key = os.environ.get("SERPER_API_KEY")
     if serper_key:
-        return "Serper", lambda session, query: serper_results(session, serper_key, query)
+        return "Serper", lambda session, query: serper_results(session, serper_key, query, num=num)
     raise RuntimeError("No text-search API key: set SERPER_API_KEY")
 
 
