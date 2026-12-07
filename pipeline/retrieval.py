@@ -13,8 +13,11 @@ from bs4 import BeautifulSoup
 
 from stages.search_clients import (
     SERPER_URL,
+    SearchQuotaExceeded,
+    api_keys,
     check_api_key,
     google_image_matches,
+    key_ring,
     select_keyframes,
 )
 from stages.geocode import classify_location_mismatch, geocode
@@ -131,6 +134,8 @@ def _error(errors, stage, error):
         secret = os.environ.get(name)
         if secret:
             message = message.replace(secret, "[redacted]")
+    for secret in api_keys("SERPER_API_KEY"):
+        message = message.replace(secret, "[redacted]")
     message = re.sub(
         r"([?&](?:key|api_key|token)=)[^&\s]+", r"\1[redacted]", message, flags=re.I
     )
@@ -328,21 +333,27 @@ def _ask(runtime, trace, prompt, data, schema, max_new_tokens):
     )
 
 
-def _serper(session, api_key, query):
-    return cached("serper10", query, lambda: _serper_top(session, api_key, query))
+def _serper(session, keys, query):
+    return cached("serper10", query, lambda: _serper_top(session, keys, query))
 
 
-def _serper_top(session, api_key, query):
-    response = request(
-        session,
-        "POST",
-        SERPER_URL,
-        provider="serper",
-        headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-        json={"q": query, "num": MAX_LINKS},
-        timeout=20,
-    )
-    check_api_key("Serper", "SERPER_API_KEY", response)
+def _serper_top(session, keys, query):
+    while True:
+        index, api_key = keys.current()
+        response = request(
+            session,
+            "POST",
+            SERPER_URL,
+            provider="serper",
+            headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+            json={"q": query, "num": MAX_LINKS},
+            timeout=20,
+        )
+        try:
+            check_api_key("Serper", "SERPER_API_KEY", response)
+            break
+        except SearchQuotaExceeded as error:
+            keys.reject(index, error, response.status_code)
     response.raise_for_status()
     return [
         {
@@ -403,11 +414,11 @@ def _window(body, snippet):
     return " ".join(words[max(0, first - RELEVANCE_WINDOW):last + RELEVANCE_WINDOW])
 
 
-def _search(session, api_key, queries, fetched, errors):
+def _search(session, keys, queries, fetched, errors):
     results = []
     for query in queries:
         try:
-            found = _serper(session, api_key, query)
+            found = _serper(session, keys, query)
         except (ImportError, StopRun):
             raise
         except Exception as error:
@@ -470,7 +481,7 @@ def _add_result(store, item, source, archive_urls):
         )
 
 
-def _investigate(runtime, payload, media, store, errors, session, api_key, archive_urls):
+def _investigate(runtime, payload, media, store, errors, session, keys, archive_urls):
     data = {"Claim": payload["claim"], "Video_information": _video_context(store, payload, media.get("analysis"))}
     trace = {"llm_calls": 0, "questions": []}
     try:
@@ -493,7 +504,7 @@ def _investigate(runtime, payload, media, store, errors, session, api_key, archi
         except Exception as error:
             _error(errors, "retrieval.query", error)
             continue
-        ranked = _search(session, api_key, [item["query"] for item in step["queries"]], fetched, errors)
+        ranked = _search(session, keys, [item["query"] for item in step["queries"]], fetched, errors)
         step["results"] = [
             {"url": item["url"], "query": item["query"], "rank": item["rank"], "usable": bool(item["content"])}
             for item in ranked
@@ -517,9 +528,10 @@ def collect_evidence(payload, components, media, store, errors, work_dir, runtim
     from dotenv import load_dotenv
 
     load_dotenv()
-    serper_key = os.environ.get("SERPER_API_KEY")
-    if not serper_key:
+    serper_keys = api_keys("SERPER_API_KEY")
+    if not serper_keys:
         raise RuntimeError("No text-search API key: set SERPER_API_KEY")
+    serper = key_ring("Serper", "SERPER_API_KEY", serper_keys)
     vision_key = os.environ.get("GOOGLE_CLOUD_VISION_API_KEY")
     session = requests.Session()
     session.headers["User-Agent"] = "eTRUE-verification/1.0"
@@ -584,7 +596,7 @@ def collect_evidence(payload, components, media, store, errors, work_dir, runtim
                     requested_url=post_url,
                 )
 
-        trace = _investigate(runtime, payload, media, store, errors, session, serper_key, archive_urls)
+        trace = _investigate(runtime, payload, media, store, errors, session, serper, archive_urls)
 
         images = [thumbnail] if thumbnail else []
         images += select_keyframes([Path(frame) for frame in media.get("frames") or []], 3 - len(images))
