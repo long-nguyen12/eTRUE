@@ -247,7 +247,7 @@ def verify_claim(
                         verified=False,
                     )
             stage = "retrieval"
-            collect_evidence(payload, components, media, store, errors, work_dir)
+            trace = collect_evidence(payload, components, media, store, errors, work_dir, runtime)
             if save_evidence is not None:
                 write_json(
                     save_evidence,
@@ -260,6 +260,7 @@ def verify_claim(
                         "media": result["media"],
                         "media_analysis": media["analysis"],
                         "evidence": store.items,
+                        "retrieval_trace": trace,
                         "errors": errors,
                     },
                 )
