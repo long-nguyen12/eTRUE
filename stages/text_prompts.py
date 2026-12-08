@@ -125,14 +125,18 @@ Do not infer original purpose only from visual appearance.
 If no supported original context exists, use "unknown".
 
 original_context_category allowed values:
-news report, eyewitness, official record, campaign, activism, entertainment, satire, advertisement, archive, unknown.
+news / factual, campaign / activism, entertainment / commercial, satire, unknown.
+news / factual: news report, eyewitness footage, official record, or archival footage of a real event.
+campaign / activism: political campaign, advocacy, protest, or social activism.
+entertainment / commercial: entertainment, fiction, staged content, or commercial advertisement.
+satire: parody, comedy, or satire.
 
 context_mismatch_type allowed values:
-same, satire as real, entertainment as news, old news as current, political reframing, unknown.
-same: claimed_framing matches the original caption or description.
-satire as real requires original_context_category = satire.
-entertainment as news requires original_context_category = entertainment.
-old news as current requires evidence that the video predates claimed_date.
+honest, satire transformed as real, entertainment transformed as news, old news transformed as current, political reframing, unknown.
+honest: claimed_framing matches the original caption or description.
+satire transformed as real requires original_context_category = satire.
+entertainment transformed as news requires original_context_category = entertainment / commercial.
+old news transformed as current requires evidence that the video predates claimed_date.
 
 Use "unknown" when evidence is insufficient.
 

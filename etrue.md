@@ -140,7 +140,7 @@
 
 - **Q1.** What purpose or framing does the claim assign to the video?
 - **Q2.** What was the likely original purpose of the video according to the earliest caption, description, source, or event context?
-- **Q3.** Was the video originally eyewitness documentation, news reporting, official communication, campaign material, activism, entertainment, satire, advertisement, archive footage, or something else?
+- **Q3.** Was the video originally news / factual footage (news report, eyewitness, official record, archive), campaign / activism, entertainment / commercial, satire, or unknown?
 - **Q4.** Has the video been reframed by a new caption, claim, edited excerpt, or misleading context?
 - **Q5.** Does the motivation or framing mismatch help explain the verification label?
 
@@ -151,15 +151,15 @@
 | `claimed_framing` | Copied from the claim | Input: claim. Output: the claim text, which states what the video is said to show or prove. |
 | `original_caption` | `yt-dlp`, metadata, scraper | Input: earliest known URL. Output: original caption or title. |
 | `original_description` | `yt-dlp`, metadata, scraper | Input: earliest known page or video page. Output: original description or surrounding page text. |
-| `original_context_category` | LLM classifier | Input: original caption, description, source type, and event context. Output: news report, eyewitness, official record, campaign, activism, entertainment, satire, advertisement, archive, or unknown. |
-| `context_mismatch_type` | LLM-as-a-judge | Input: claimed framing and original context category. Output: same, satire as real, entertainment as news, old news as current, political reframing, or unknown. |
+| `original_context_category` | LLM classifier | Input: original caption, description, source type, and event context. Output: news / factual, campaign / activism, entertainment / commercial, satire, or unknown. |
+| `context_mismatch_type` | LLM-as-a-judge | Input: claimed framing and original context category. Output: honest, satire transformed as real, entertainment transformed as news, old news transformed as current, political reframing, or unknown. |
 
 ## Workflow
 
 1. **Claimed framing.** Use the claim text as the claimed framing.
 2. **Original-caption retrieval.** Take the original caption and description from the earliest known copy, or else from the video page (platform metadata, then the TRUE record).
 3. **Source-context analysis.** Use the source type, source profile, page context, and event context to infer why the video was originally produced or published.
-4. **Context-category classification.** An LLM classifies the original context as news reporting, eyewitness documentation, official communication, campaign material, activism, entertainment, satire, advertisement, archive footage, or unknown. Without a valid answer, a known news outlet as original source gives "news report" and a satire source gives "satire".
+4. **Context-category classification.** An LLM classifies the original context as news / factual (news report, eyewitness, official record, archive), campaign / activism, entertainment / commercial, satire, or unknown. Without a valid answer, a known news outlet as original source gives "news / factual" and a satire source gives "satire".
 5. **Reframing detection.** Compare the claimed framing with the original caption, description, source type, and context category to determine whether the video has been reframed.
-6. **Motivation-mismatch classification.** An LLM picks the mismatch type, and rules drop labels that the other fields do not support: "satire as real" needs the category satire, "entertainment as news" needs entertainment, "old news as current" needs an estimated date before the claimed date, and "same" needs the claim to share at least a quarter of its words with the original caption or description.
+6. **Motivation-mismatch classification.** An LLM picks the mismatch type, and rules drop labels that the other fields do not support: "satire transformed as real" needs the category satire, "entertainment transformed as news" needs entertainment / commercial, "old news transformed as current" needs an estimated date before the claimed date, and "honest" needs the claim to share at least a quarter of its words with the original caption or description.
 7. **Output.** Fill data fields.
