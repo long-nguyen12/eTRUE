@@ -106,18 +106,33 @@ Decide each component verdict, explain each pillar, then give the overall verdic
 - Every verdict is TRUE or FALSE; there is no third label.
 - TRUE: within the context of video_context, the claim is a genuine piece of news.
 - FALSE: within the context of video_context, the claim is false and contains misinformation.
+- Evaluate whether the claim itself is true: a claim accurately reporting that someone aired fake or miscaptioned footage is TRUE. Do not mark a factual claim FALSE solely because an attached illustrative video or 4 sampled keyframes do not display every detail.
 - When the information neither confirms nor refutes the claim, choose the label it makes more likely.
-- confidence: how likely that verdict is right, an integer from 50 (either label is as likely) to 100 (certain). Give one with every verdict.
 - Never decide by counting.
 - Explanations: one or two short sentences in the claim's language, including the date and location evidence if available, without URLs or evidence IDs.
+
+# Confidence
+- confidence: calibrated probability (integer 50 to 100) that the verdict is right; give one with every component verdict and the overall verdict. Avoid defaulting to 90-100 when evidence is incomplete or indirect.
+- 95-100: multiple independent retrieved pages directly confirm or refute every material element, with no conflicting evidence or major gaps.
+- 80-94: clear retrieved evidence supports the verdict, with minor gaps, a single source, or unverified secondary pillars.
+- 65-79: partial, indirect, or mixed evidence, or core is unknown and the verdict relies on inference, video_context, or background knowledge.
+- 50-64: weak, missing, or conflicting evidence where the opposite label remains plausible.
 
 # Pillar explanations
 - pillar_explanations hold one explanation per pillar: what the findings and evidence show about that aspect of the claim and how it bears on the overall verdict. When nothing is known about an aspect, say so.
 
 # Fine label
-- fine_label is the fact-check rating within the overall verdict.
-- TRUE ratings: True (the primary elements of the claim are demonstrably true); Mostly True (the primary elements are true, but some ancillary details are inaccurate); Correct Attribution (quoted speech or text is correctly attributed to the person who said or wrote it).
-- FALSE ratings: False (the primary elements of the claim are demonstrably false); Mostly False (the primary elements are false, but some ancillary details are accurate); Mixture (the claim has significant elements of both truth and falsity); Miscaptioned (real, unmanipulated footage whose accompanying description falsely states its origin, context or meaning); Fake (footage or audio manipulated or created with CGI, AI or other editing tools).
+- fine_label is the most specific Snopes fact-check rating within the chosen overall verdict. Check specific ratings before defaulting to True or False.
+- Within TRUE:
+  - Correct Attribution (choose over True): the claim asserts that a named person or organization said, wrote, tweeted, or made a specific quote or remark, and they accurately did.
+  - Mostly True (choose over True): the primary elements of the claim are true, but some ancillary detail, number, scope, or nuance is inaccurate, exaggerated, or needs qualification.
+  - True: the primary elements of a non-quote claim are demonstrably true without material caveats.
+- Within FALSE:
+  - Fake: the video, image, or audio itself is proven to be fabricated, AI-generated, CGI, or digitally altered (not merely a false story or hoax rumor).
+  - Miscaptioned: the claim specifically asserts what the video or photo depicts (e.g., "A video shows..."), and real, unmanipulated footage actually shows a different event, time, place, or context. Do not use Miscaptioned for general claims that do not describe what the footage depicts.
+  - Mixture: the claim combines significant elements of both truth and falsity (e.g., a real event or core fact paired with a major false detail, number, cause, or unsupported part).
+  - Mostly False: the primary assertion or main implication is false or misleading, even though a minor underlying fact or kernel of truth is accurate.
+  - False: the primary elements of the claim are demonstrably false with no significant truthful core.
 """
 
 
