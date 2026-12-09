@@ -3,6 +3,7 @@ import logging
 from collections import Counter
 
 from stages import MODELS
+from stages.runner import progress_bar
 from utils.files import now, read_json, write_json
 from utils.media_metadata import CORE_METADATA_FIELDS, METADATA_FIELD_PATHS
 from utils.records import sidecar_path
@@ -30,7 +31,7 @@ def run(records, output, report_path=None):
     evidence_types = Counter()
     stale_metadata_links = []
     stale_stages = Counter()
-    for record in records:
+    for record in progress_bar(records, desc="audit"):
         extra = read_json(sidecar_path(output, record["claim_id"]))
         links = extra.get("field_evidence", {})
         evidence_ids = {

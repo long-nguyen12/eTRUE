@@ -4,6 +4,9 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from tqdm import tqdm
+from tqdm.contrib.logging import logging_redirect_tqdm
+
 from stages import PIPELINE_STAGES
 from utils.errors import StopRun
 from utils.files import now, read_json, write_json
@@ -53,12 +56,24 @@ class StageAborted(RuntimeError):
     pass
 
 
+def progress_bar(iterable=None, *, total=None, desc=None):
+    return tqdm(
+        iterable,
+        total=total,
+        desc=desc,
+        unit="rec",
+        dynamic_ncols=True,
+        mininterval=0.5 if sys.stderr.isatty() else 10.0,
+    )
+
+
 class _Progress:
     def __init__(self, stage, total):
         self.stage, self.total = stage, total
         self.done = self.failed = self.consecutive = 0
-        self.started = time.monotonic()
         self.lock = threading.Lock()
+        self.bar = progress_bar(total=total, desc=stage)
+        self.bar.set_postfix(failed=0, refresh=False)
 
     def update(self, failed, error=None):
         with self.lock:
@@ -69,18 +84,19 @@ class _Progress:
         if failed:
             self.failed += 1
             self.consecutive += 1
+            self.bar.set_postfix(failed=self.failed, refresh=False)
+            self.bar.update(1)
             if self.consecutive >= MAX_CONSECUTIVE_FAILURES:
                 raise StageAborted(
                     f"{self.stage}: {self.consecutive} consecutive records failed; last error: {error}"
                 )
         else:
             self.consecutive = 0
-        if self.done % 10 == 0 or self.done == self.total:
-            elapsed = time.monotonic() - self.started
-            log.info(
-                "%s %d/%d (%d failed, %.1fs/record)",
-                self.stage, self.done, self.total, self.failed, elapsed / self.done,
-            )
+            self.bar.update(1)
+
+    def close(self):
+        with self.lock:
+            self.bar.close()
 
 
 def _free_cuda_cache():
@@ -147,22 +163,28 @@ def run_records(
 ):
     if pending is None:
         pending = pending_records(stage, records, output, resume)
+    if not pending:
+        return {"processed": 0, "failed": 0}
     progress = _Progress(stage, len(pending))
-    share = shared_seconds / len(pending) if pending else 0.0
+    share = shared_seconds / len(pending)
     batches = [pending[index : index + batch_size] for index in range(0, len(pending), batch_size)]
-    if workers > 1:
-        executor = ThreadPoolExecutor(max_workers=workers)
-        try:
-            futures = [
-                executor.submit(_process, stage, process, batch, progress, share) for batch in batches
-            ]
-            for future in futures:
-                future.result()
-        finally:
-            executor.shutdown(wait=True, cancel_futures=True)
-    else:
-        for batch in batches:
-            _process(stage, process, batch, progress, share)
+    try:
+        with logging_redirect_tqdm():
+            if workers > 1:
+                executor = ThreadPoolExecutor(max_workers=workers)
+                try:
+                    futures = [
+                        executor.submit(_process, stage, process, batch, progress, share) for batch in batches
+                    ]
+                    for future in futures:
+                        future.result()
+                finally:
+                    executor.shutdown(wait=True, cancel_futures=True)
+            else:
+                for batch in batches:
+                    _process(stage, process, batch, progress, share)
+    finally:
+        progress.close()
     return {"processed": progress.done, "failed": progress.failed}
 
 

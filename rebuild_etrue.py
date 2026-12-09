@@ -55,7 +55,7 @@ def run(*arguments):
 
 def preflight():
     problems = []
-    for module in ("torch", "transformers", "yt_dlp", "bs4", "PIL", "numpy", "requests", "dotenv", "codecarbon"):
+    for module in ("torch", "transformers", "yt_dlp", "bs4", "PIL", "numpy", "requests", "dotenv", "codecarbon", "tqdm"):
         try:
             __import__(module)
         except ImportError as error:
