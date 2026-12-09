@@ -9,7 +9,7 @@ from utils.cache import configure_cache
 from utils.files import now
 from utils.llm_server import server_url
 from utils.records import selected_records
-from utils.timing import log_run
+from utils.timing import log_run, track_emissions
 
 log = logging.getLogger("etrue")
 
@@ -105,18 +105,29 @@ def main(argv=None):
     try:
         for stage in stage_names:
             started_at, clock, status = now(), time.monotonic(), "error"
+            emissions = {}
             try:
-                run_stage(stage, args, records)
-                status = "ok"
+                with track_emissions(args.output, stage) as emissions:
+                    run_stage(stage, args, records)
+                    status = "ok"
             finally:
+                wall_seconds = time.monotonic() - clock
                 # Wall-clock of this invocation; per-record times are in the sidecars.
                 log_run(
                     args.output, stage, started_at=started_at,
-                    wall_seconds=time.monotonic() - clock, status=status,
+                    wall_seconds=wall_seconds, status=status,
                     records=len(records), resume=args.resume,
                     batch_size=args.batch_size, workers=args.workers,
                     **(llm if stage in QWEN_STAGES else {}),
+                    **emissions,
                 )
+                if "energy_kwh" in emissions and "emissions_kg" in emissions:
+                    log.info(
+                        "finished %s (%s): %.1fs, %.6f kWh (gpu %.6f), %.6f kg CO2eq",
+                        stage, status, wall_seconds,
+                        emissions["energy_kwh"], emissions.get("gpu_energy_kwh", 0.0),
+                        emissions["emissions_kg"],
+                    )
             if stage == last_qwen_stage:
                 from stages.qwen import release_qwen
 

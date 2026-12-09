@@ -55,7 +55,7 @@ def run(*arguments):
 
 def preflight():
     problems = []
-    for module in ("torch", "transformers", "yt_dlp", "bs4", "PIL", "numpy", "requests", "dotenv"):
+    for module in ("torch", "transformers", "yt_dlp", "bs4", "PIL", "numpy", "requests", "dotenv", "codecarbon"):
         try:
             __import__(module)
         except ImportError as error:
@@ -88,6 +88,22 @@ def preflight():
             print(f"LLM server: OK ({MODELS['text']}, {server})")
         except Exception as error:
             problems.append(f"LLM server {llm_url}: {type(error).__name__}: {error}")
+
+    try:
+        import codecarbon
+        from utils.timing import check_emissions_tracker
+
+        carbon = check_emissions_tracker()
+        gpu_count = carbon.get("gpu_count", 0)
+        gpu_info = carbon.get("gpu_model") or f"{gpu_count} detected"
+        country = carbon.get("country_iso_code") or "unknown"
+        print(f"CodeCarbon: OK ({codecarbon.__version__} | GPU: {gpu_info} | country: {country})")
+        if not gpu_count:
+            print("WARNING: CodeCarbon detected no GPU via NVML; GPU energy will not be tracked")
+    except ImportError:
+        pass
+    except Exception as error:
+        problems.append(f"CodeCarbon: {type(error).__name__}: {error}")
 
     for path in (SOURCE / "train_val", SOURCE / "test", SOURCE / "train_val_output", SOURCE / "test_output", IDS):
         if not path.exists():

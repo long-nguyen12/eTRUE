@@ -12,7 +12,7 @@ from utils.records import (
     read_ids,
 )
 from utils.schema import empty_verification
-from utils.timing import log_run
+from utils.timing import log_run, track_emissions
 
 
 def make_sidecar(record, source):
@@ -217,18 +217,26 @@ def parse_args():
 
 def main():
     args = parse_args()
-    started_at, clock = now(), time.monotonic()
-    report = build(
-        args.source,
-        args.output,
-        args.reset_annotations,
-        args.ids,
-    )
-    log_run(
-        args.output, "build", started_at=started_at, wall_seconds=time.monotonic() - clock,
-        status="ok", records=report["samples"], reset_annotations=args.reset_annotations,
-        ids_file=str(args.ids) if args.ids else None,
-    )
+    started_at, clock, status = now(), time.monotonic(), "error"
+    emissions = {}
+    report = None
+    try:
+        with track_emissions(args.output, "build") as emissions:
+            report = build(
+                args.source,
+                args.output,
+                args.reset_annotations,
+                args.ids,
+            )
+            status = "ok"
+    finally:
+        log_run(
+            args.output, "build", started_at=started_at, wall_seconds=time.monotonic() - clock,
+            status=status, records=report["samples"] if report else 0,
+            reset_annotations=args.reset_annotations,
+            ids_file=str(args.ids) if args.ids else None,
+            **emissions,
+        )
     counts = report["split_counts"]
     print("Built {0} sidecars: {1} train_val, {2} test".format(
         report["samples"], counts.get("train_val", 0), counts.get("test", 0)
